@@ -4,6 +4,12 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-23",
   "observability": { "enabled": true },
+  // Served only at the custom domain: no public *.workers.dev URL and no preview URLs.
+  // `wrangler deploy` (the GitHub workflow) applies these and creates the domain's
+  // DNS record and certificate in the gunesis.net zone.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "messagebus.gunesis.net", "custom_domain": true }],
   "vars": {
     // Channel creation refuses once the account holds this many queues.
     // Workers Free allows 10,000 queues per account (shared with any other queues).

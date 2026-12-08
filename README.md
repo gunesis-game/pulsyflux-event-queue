@@ -38,6 +38,9 @@ GET /subscribe?channel_id=…      ◀── SSE stream ◀── pull + ack fro
 
 ## API
 
+The service is served only at **`https://messagebus.gunesis.net`** (in the examples,
+`base`). There is no public `*.workers.dev` URL and there are no preview URLs.
+
 ### `POST /channels`
 
 ```json
@@ -158,7 +161,11 @@ Claude to AGENTS.md), `wrangler.jsonc` (Worker config and limits) and
 Every push to `main` (or a manual run) runs `.github/workflows/deploy.yml`:
 
 1. Finds the Cloudflare account (or uses the `CLOUDFLARE_ACCOUNT_ID` repository variable).
-2. Deploys the Worker with `ACCOUNT_ID`.
+2. Deploys the Worker with `ACCOUNT_ID`. The deploy also applies `wrangler.jsonc`: it
+   attaches the Custom Domain `messagebus.gunesis.net` (creating its DNS record and
+   certificate in the `gunesis.net` zone) and turns off the `*.workers.dev` and preview
+   URLs. The master token therefore also needs Workers Routes and DNS edit access on the
+   `gunesis.net` zone.
 3. Stores `CLOUDFLARE_QUEUES_TOKEN` as the Worker's `QUEUES_API_TOKEN` secret.
 
 GitHub Actions secrets:

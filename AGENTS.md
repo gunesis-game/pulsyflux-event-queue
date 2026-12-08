@@ -19,6 +19,10 @@ does, its API, limits, configuration and deployment, read [README.md](README.md)
   compiles schemas with `new Function()`, which Workers forbid.
 - **Runtime-created queues are reached through the Queues REST API** (`QueueClient`), using
   the Worker's `QUEUES_API_TOKEN` (Queues Read + Write only).
+- **Reachable only at `messagebus.gunesis.net`.** `wrangler.jsonc` keeps `workers_dev` and
+  `preview_urls` false and the Custom Domain route; never re-enable a public
+  `*.workers.dev` URL. Hosting settings live in `wrangler.jsonc` so the deploy workflow
+  applies them; don't change them by hand in the dashboard.
 - **Respect Cloudflare limits** (README.md, "Behaviour and limits"): 10,000 queues per
   account (`MAX_QUEUES`), 50 subrequests per request on Workers Free (`MAX_SUBREQUESTS`),
   10,000 Queue operations per day on Workers Free (an empty pull still costs one),
