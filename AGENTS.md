@@ -1,0 +1,72 @@
+# AGENTS.md
+
+Rules for anyone, human or AI agent, changing this repository. For what the service
+does, its API, limits, configuration and deployment, read [README.md](README.md) first.
+
+## Architecture rules
+
+- **Cloudflare Queues is the only storage.** Nothing is stored except queue messages: no
+  Durable Objects (they bill while SSE connections hold them awake), no D1, no KV, no
+  Worker variables used as storage, no other products.
+- **Everything is dynamic.** Channels, their queues and their schemas are created at
+  runtime through the public `POST /channels` endpoint. There is no build step and no
+  build-time schema registration.
+- **A channel is one queue bound to one JSON Schema.** `channel_id` is
+  `<name>-<schema hash>` and the queue is named `ch-<channel_id>`. Schemas live in Worker
+  memory; a Worker copy without one answers `428` and the publisher resends it, checked
+  against the hash in `channel_id`. See README.md, "How it works".
+- **Validate at runtime with `@cfworker/json-schema`.** Ajv cannot run in Workers: it
+  compiles schemas with `new Function()`, which Workers forbid.
+- **Runtime-created queues are reached through the Queues REST API** (`QueueClient`), using
+  the Worker's `QUEUES_API_TOKEN` (Queues Read + Write only).
+- **Respect Cloudflare limits** (README.md, "Behaviour and limits"): 10,000 queues per
+  account (`MAX_QUEUES`), 50 subrequests per request on Workers Free (`MAX_SUBREQUESTS`),
+  10,000 Queue operations per day on Workers Free (an empty pull still costs one),
+  128 KB per message, 63 characters per queue name.
+
+## Coding rules
+
+- **ES6 classes with methods.** All logic lives in class methods; there are no free
+  functions, exported or not.
+- **One class per file.** A file exports exactly one class or one interface, nothing
+  else. Files live in `src/` and are named after their class in kebab-case
+  (`ChannelIdParser` → `src/channel-id-parser.ts`).
+- **No `static`.** No static methods, fields or blocks. Constants and settings are
+  constructor parameters or instance fields.
+- **Dependency injection through constructors.** A class receives its collaborators and
+  settings in its constructor and stores them in `#private` fields. It does not create
+  its own collaborators. Exceptions: value objects (`Response`, `Error` subclasses,
+  `ChannelId` from `ChannelIdParser`), factories whose job is creating per-request
+  objects (`SubscriptionFactory`), and platform APIs (`fetch`, `crypto`).
+- **One composition root.** `src/container.ts` (`Container`) builds the object graph. The
+  only module-level statement besides imports is `const container = new Container(...)`
+  in `src/index.ts`; it holds the state that must outlive a request (schemas in memory,
+  channel → queue ids). Per-request values (`Request`, `ExecutionContext`) are method
+  parameters, not constructor arguments.
+- **The Worker entry is a class:** `export default class … extends WorkerEntrypoint<Env>`.
+- **Private state uses `#fields`**, not the TypeScript `private` keyword.
+- **TypeScript without a compiler.** Don't add `typescript`, `tsconfig.json` or `tsc`
+  steps: wrangler bundles the `.ts` files and Node 26 strips types natively. Use only
+  erasable syntax: `import type` for types, explicit `.ts` import extensions, no `enum`,
+  no `namespace`, no constructor parameter properties.
+
+## Secrets and tokens
+
+- `CLOUDFLARE_MASTER_TOKEN` (GitHub Actions) is for provisioning and deploying only. It
+  never goes into the Worker, not even as a fallback.
+- The Worker's runtime token is `CLOUDFLARE_QUEUES_TOKEN` → `QUEUES_API_TOKEN`, an
+  account token with Queues Read and Queues Write only.
+- Never print, log or commit a token value.
+
+## Tooling and checks
+
+- Node 26.13.1 and pnpm 12.24.0 (pinned in `package.json`). Install with `pnpm install`.
+- One GitHub workflow, `.github/workflows/deploy.yml`, deploys on push to `main`.
+- Before finishing a change:
+  - `pnpm wrangler deploy --dry-run` must bundle cleanly.
+  - Run `pnpm wrangler dev --var ACCOUNT_ID:test --var QUEUES_API_TOKEN:invalid` and
+    exercise the endpoints you touched; calls that reach the real Queues API return 500
+    with those fake values, everything before them should behave.
+  - Check the rules above: `grep -n static src/*.ts` finds nothing, and every file in
+    `src/` exports exactly one class or interface.
+- Keep README.md in step with behaviour, limits and the code table.

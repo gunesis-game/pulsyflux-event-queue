@@ -1,0 +1,64 @@
+name: Deploy worker
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # Master token: provisioning and deploying only. It never goes into the Worker.
+  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MASTER_TOKEN }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26.13.1
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Resolve Cloudflare account
+        env:
+          ACCOUNT_ID_VAR: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "$ACCOUNT_ID_VAR" ]; then
+            ACCOUNT_ID="$ACCOUNT_ID_VAR"
+          else
+            ACCOUNTS=$(curl -fsS https://api.cloudflare.com/client/v4/accounts \
+              -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -r '.result[].id')
+            COUNT=$(echo "$ACCOUNTS" | grep -c . || true)
+            if [ "$COUNT" -ne 1 ]; then
+              echo "::error::Token sees $COUNT accounts; set the CLOUDFLARE_ACCOUNT_ID repository variable."
+              exit 1
+            fi
+            ACCOUNT_ID="$ACCOUNTS"
+          fi
+          echo "CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID" >> "$GITHUB_ENV"
+
+      - name: Deploy worker
+        run: pnpm wrangler deploy --var "ACCOUNT_ID:$CLOUDFLARE_ACCOUNT_ID"
+
+      - name: Set Queues pull token
+        env:
+          # Account token "pulsyflux-event-queue (Queues pull)": Queues Read + Write on this account.
+          QUEUES_API_TOKEN: ${{ secrets.CLOUDFLARE_QUEUES_TOKEN }}
+        run: |
+          if [ -z "$QUEUES_API_TOKEN" ]; then
+            echo "::error::Add a CLOUDFLARE_QUEUES_TOKEN secret: an API token with Queues Write on this account."
+            exit 1
+          fi
+          printf '%s' "$QUEUES_API_TOKEN" | pnpm wrangler secret put QUEUES_API_TOKEN

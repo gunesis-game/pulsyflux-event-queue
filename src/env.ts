@@ -1,0 +1,11 @@
+/** The Worker's vars and secrets. */
+export interface Env {
+  /** Account id, for the Queues API. */
+  readonly ACCOUNT_ID: string;
+  /** Secret: API token with Queues Read + Write (create queues, send, pull, ack). */
+  readonly QUEUES_API_TOKEN: string;
+  /** Most queues the account may hold; channel creation stops here. Free plan: 10,000. */
+  readonly MAX_QUEUES?: string;
+  /** Pulls + acks one SSE connection may make before it asks the client to reconnect. */
+  readonly MAX_SUBREQUESTS?: string;
+}
