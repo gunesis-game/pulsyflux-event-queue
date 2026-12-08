@@ -54,6 +54,22 @@ does, its API, limits, configuration and deployment, read [README.md](README.md)
   erasable syntax: `import type` for types, explicit `.ts` import extensions, no `enum`,
   no `namespace`, no constructor parameter properties.
 
+## Testing rules
+
+- **Tests use `node:test` and `node:assert/strict`**, run directly by Node (no compiler,
+  no test framework dependency).
+- **Tests are classes too.** A test file holds one class extending `TestSuite`
+  (`test/support/test-suite.ts`); each method is one test, named after the method. The
+  file's only module-level statement is `new XTest().register()`. Helpers are `#private`
+  methods; doubles are classes in `test/support/` (e.g. `FakeQueueClient`, `Fixtures`).
+- **Unit tests** (`test/unit/`, `pnpm test`) cover every class in `src/` with fakes: no
+  network, no Cloudflare. Add or update them with every change to `src/`.
+- **E2E integration tests** (`test/e2e/`, `pnpm test:e2e`) run against a Worker started
+  with `wrangler dev` and the real Cloudflare Queues API. They create throwaway channels
+  named `e2e-<run id>` and must delete every queue they create, even when a test fails.
+  Keep them few: each queue uses one of the account's 10,000, and every message costs
+  Queue operations.
+
 ## Secrets and tokens
 
 - `CLOUDFLARE_MASTER_TOKEN` (GitHub Actions) is for provisioning and deploying only. It
@@ -65,9 +81,12 @@ does, its API, limits, configuration and deployment, read [README.md](README.md)
 ## Tooling and checks
 
 - Node 26.13.1 and pnpm 12.24.0 (pinned in `package.json`). Install with `pnpm install`.
-- One GitHub workflow, `.github/workflows/deploy.yml`, deploys on push to `main`.
+- One GitHub workflow, `.github/workflows/deploy.yml`, runs on push to `main` as four
+  jobs, each needing the previous: **build** (bundle, resolve account) → **unit-tests**
+  → **e2e** → **deploy**. Nothing deploys unless every test passed.
 - Before finishing a change:
-  - `pnpm wrangler deploy --dry-run` must bundle cleanly.
+  - `pnpm build` (wrangler dry run) must bundle cleanly.
+  - `pnpm test` must pass.
   - Run `pnpm wrangler dev --var ACCOUNT_ID:test --var QUEUES_API_TOKEN:invalid` and
     exercise the endpoints you touched; calls that reach the real Queues API return 500
     with those fake values, everything before them should behave.

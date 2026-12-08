@@ -1,5 +1,7 @@
 name: Deploy worker
 
+# build → unit-tests → e2e → deploy. Each job runs only if the previous one passed.
+
 on:
   push:
     branches: [main]
@@ -12,28 +14,29 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  # Master token: provisioning and deploying only. It never goes into the Worker.
-  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MASTER_TOKEN }}
-
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
+    outputs:
+      account_id: ${{ steps.account.outputs.account_id }}
     steps:
       # This repository uses SHA-256 object ids; checkout supports them from v6.0.3.
       - uses: actions/checkout@v7
-
       - uses: pnpm/action-setup@v4
-
       - uses: actions/setup-node@v5
         with:
           node-version: 26.13.1
           cache: pnpm
-
       - run: pnpm install --frozen-lockfile
 
+      - name: Bundle the Worker (wrangler dry run)
+        run: pnpm build
+
       - name: Resolve Cloudflare account
+        id: account
         env:
+          # Master token: provisioning and deploying only. It never goes into the Worker.
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MASTER_TOKEN }}
           ACCOUNT_ID_VAR: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           if [ -n "$ACCOUNT_ID_VAR" ]; then
@@ -48,18 +51,90 @@ jobs:
             fi
             ACCOUNT_ID="$ACCOUNTS"
           fi
-          echo "CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID" >> "$GITHUB_ENV"
+          echo "account_id=$ACCOUNT_ID" >> "$GITHUB_OUTPUT"
 
+  unit-tests:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26.13.1
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+
+  e2e:
+    needs: [build, unit-tests]
+    runs-on: ubuntu-latest
+    env:
+      ACCOUNT_ID: ${{ needs.build.outputs.account_id }}
+      # Account token "pulsyflux-event-queue (Queues pull)": Queues Read + Write on this account.
+      QUEUES_API_TOKEN: ${{ secrets.CLOUDFLARE_QUEUES_TOKEN }}
+      E2E_BASE_URL: http://127.0.0.1:8787
+      E2E_RUN_ID: ${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26.13.1
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Start the Worker locally against the real Queues API
+        run: |
+          if [ -z "$QUEUES_API_TOKEN" ]; then
+            echo "::error::Add a CLOUDFLARE_QUEUES_TOKEN secret: an API token with Queues Read + Write on this account."
+            exit 1
+          fi
+          printf 'ACCOUNT_ID=%s\nQUEUES_API_TOKEN=%s\n' "$ACCOUNT_ID" "$QUEUES_API_TOKEN" > .dev.vars
+          nohup pnpm wrangler dev --ip 127.0.0.1 --port 8787 > wrangler-dev.log 2>&1 &
+          # Ready once the Worker answers; any unknown path returns the API's 404.
+          for i in $(seq 1 60); do
+            if [ "$(curl -s -o /dev/null -w '%{http_code}' "$E2E_BASE_URL/__ready")" = "404" ]; then exit 0; fi
+            sleep 2
+          done
+          echo "::error::wrangler dev did not start"
+          cat wrangler-dev.log
+          exit 1
+
+      - name: E2E integration tests
+        run: pnpm test:e2e
+
+      - name: Worker log
+        if: always()
+        run: cat wrangler-dev.log || true
+
+      - name: Remove local secrets
+        if: always()
+        run: rm -f .dev.vars
+
+  deploy:
+    needs: [build, e2e]
+    runs-on: ubuntu-latest
+    env:
+      # Master token: provisioning and deploying only. It never goes into the Worker.
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MASTER_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ needs.build.outputs.account_id }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26.13.1
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      # Also applies wrangler.jsonc hosting: Custom Domain messagebus.gunesis.net,
+      # no workers.dev or preview URLs.
       - name: Deploy worker
         run: pnpm wrangler deploy --var "ACCOUNT_ID:$CLOUDFLARE_ACCOUNT_ID"
 
-      - name: Set Queues pull token
+      - name: Set Queues token secret
         env:
           # Account token "pulsyflux-event-queue (Queues pull)": Queues Read + Write on this account.
           QUEUES_API_TOKEN: ${{ secrets.CLOUDFLARE_QUEUES_TOKEN }}
-        run: |
-          if [ -z "$QUEUES_API_TOKEN" ]; then
-            echo "::error::Add a CLOUDFLARE_QUEUES_TOKEN secret: an API token with Queues Write on this account."
-            exit 1
-          fi
-          printf '%s' "$QUEUES_API_TOKEN" | pnpm wrangler secret put QUEUES_API_TOKEN
+        run: printf '%s' "$QUEUES_API_TOKEN" | pnpm wrangler secret put QUEUES_API_TOKEN

@@ -143,6 +143,10 @@ every dependency injected through constructors. The coding rules are in
 | `pulled-message.ts` | `PulledMessage` (interface) | A pulled message and its lease id |
 | `env.ts` | `Env` (interface) | The Worker's vars and secrets |
 
+Tests live in `test/`: `unit/` (one test class per class in `src/`), `e2e/` (the
+channel lifecycle against real queues) and `support/` (`TestSuite`, `FakeQueueClient`,
+`Fixtures`).
+
 Other files: `AGENTS.md` (rules for changing this repository), `CLAUDE.md` (points
 Claude to AGENTS.md), `wrangler.jsonc` (Worker config and limits) and
 `.github/workflows/deploy.yml` (deploys the Worker and sets its token).
@@ -158,15 +162,25 @@ Claude to AGENTS.md), `wrangler.jsonc` (Worker config and limits) and
 
 ## Deployment
 
-Every push to `main` (or a manual run) runs `.github/workflows/deploy.yml`:
+Every push to `main` (or a manual run) runs `.github/workflows/deploy.yml` as four jobs.
+Each starts only if the one before it passed, so nothing deploys unless all tests pass.
 
-1. Finds the Cloudflare account (or uses the `CLOUDFLARE_ACCOUNT_ID` repository variable).
-2. Deploys the Worker with `ACCOUNT_ID`. The deploy also applies `wrangler.jsonc`: it
-   attaches the Custom Domain `messagebus.gunesis.net` (creating its DNS record and
-   certificate in the `gunesis.net` zone) and turns off the `*.workers.dev` and preview
-   URLs. The master token therefore also needs Workers Routes and DNS edit access on the
-   `gunesis.net` zone.
-3. Stores `CLOUDFLARE_QUEUES_TOKEN` as the Worker's `QUEUES_API_TOKEN` secret.
+```
+build ──▶ unit-tests ──▶ e2e ──▶ deploy
+```
+
+1. **build**: installs, bundles the Worker (`pnpm build`, a wrangler dry run) and finds
+   the Cloudflare account (or uses the `CLOUDFLARE_ACCOUNT_ID` repository variable).
+2. **unit-tests**: `pnpm test`, every class in `src/` tested with fakes; no network.
+3. **e2e**: starts the Worker with `wrangler dev` against the real Queues API, then runs
+   `pnpm test:e2e`. It creates a throwaway channel `e2e-<run id>`, checks that a duplicate
+   name and bad data are refused, publishes an event, receives it over SSE, and deletes
+   the channel's queue. A handful of Queue operations per run.
+4. **deploy**: deploys the Worker with `ACCOUNT_ID` and stores `CLOUDFLARE_QUEUES_TOKEN` as
+   its `QUEUES_API_TOKEN` secret. The deploy also applies `wrangler.jsonc`: it attaches
+   the Custom Domain `messagebus.gunesis.net` (creating its DNS record and certificate in
+   the `gunesis.net` zone) and turns off the `*.workers.dev` and preview URLs. The master
+   token therefore also needs Workers Routes and DNS edit access on the `gunesis.net` zone.
 
 GitHub Actions secrets:
 
@@ -192,5 +206,11 @@ API. To use them against your account, pass the account and a token:
 pnpm wrangler dev --var ACCOUNT_ID:<account id> --var QUEUES_API_TOKEN:<token>
 ```
 
-Check that the Worker bundles with `pnpm wrangler deploy --dry-run`. The `.ts` files are
-not compiled with TypeScript: wrangler bundles them, and Node 26 strips types natively.
+| Command | What it does |
+|---|---|
+| `pnpm build` | Bundles the Worker without deploying (wrangler dry run) into `dist/` |
+| `pnpm test` | Unit tests (`test/unit/`); no network |
+| `pnpm test:e2e` | E2E tests (`test/e2e/`) against a running Worker; needs `E2E_BASE_URL`, `ACCOUNT_ID` and `QUEUES_API_TOKEN`, and creates and deletes a real queue |
+
+The `.ts` files are not compiled with TypeScript: wrangler bundles them, and Node 26
+strips types natively, which is also how the tests run.
