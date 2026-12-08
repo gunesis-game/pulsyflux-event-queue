@@ -1,6 +1,9 @@
 /**
- * The subscribers waiting on one channel, by listener id. Each entry is a callback
- * that rings one subscriber's doorbell. It lives in the Notifier's memory only.
+ * Callbacks into Worker runs, by listener id, held in the Notifier's memory only.
+ * The Notifier keeps two of these lists: doorbells that wake subscribers, and
+ * references to Worker copies' schema caches. A callback works only while the
+ * Worker run that left it is alive; one that fails belongs to a run that is gone,
+ * so it is removed.
  */
 export class ListenerList {
   readonly #callbacks = new Map<string, () => unknown>();
@@ -26,18 +29,30 @@ export class ListenerList {
     }
   }
 
-  /**
-   * Calls every callback without waiting for it. A callback that fails belongs to a
-   * subscriber that is gone, so it is removed. Returns how many were called.
-   */
+  /** Calls every callback without waiting for it. Returns how many were called. */
   notifyAll(): number {
     for (const [id, callback] of this.#callbacks) {
       Promise.resolve()
         .then(() => callback())
-        .catch(() => {
-          if (this.#callbacks.get(id) === callback) this.remove(id);
-        });
+        .catch(() => this.#drop(id, callback));
     }
     return this.#callbacks.size;
+  }
+
+  /** Calls the callbacks one at a time until one answers; returns that answer, or null. */
+  async firstAnswer(): Promise<unknown> {
+    for (const [id, callback] of [...this.#callbacks]) {
+      try {
+        const answer = await callback();
+        if (answer !== null && answer !== undefined) return answer;
+      } catch {
+        this.#drop(id, callback);
+      }
+    }
+    return null;
+  }
+
+  #drop(id: string, callback: () => unknown): void {
+    if (this.#callbacks.get(id) === callback) this.remove(id);
   }
 }

@@ -42,7 +42,7 @@ export class Container {
     const c = this.#config;
     const limits = this.limits(env);
     const client = new QueueClient(c.queuesApiBase, env.ACCOUNT_ID, env.QUEUES_API_TOKEN, c.queuesPerPage);
-    const notifier = new ChannelNotifier(env.NOTIFIER);
+    const notifier = new ChannelNotifier(env.NOTIFIER, this.#registry, this.#hasher, this.#parser);
     const subscriptions = new SubscriptionFactory(client, notifier, {
       ...c.subscription,
       maxSubrequests: limits.subrequests_per_stream,
@@ -50,7 +50,7 @@ export class Container {
     return new Router(
       new CreateChannelHandler(
         client, this.#directory, this.#registry, this.#hasher, this.#parser, this.#reader, limits.max_queues,
-        c.consumerReady.attempts, c.consumerReady.delayMs,
+        c.consumerReady.attempts, c.consumerReady.delayMs, notifier, c.schemaHoldMs,
       ),
       new ListChannelsHandler(client, this.#directory, this.#parser),
       new LimitsHandler(client, this.#parser, limits),

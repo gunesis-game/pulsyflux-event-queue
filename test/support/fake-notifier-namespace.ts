@@ -5,6 +5,8 @@
 export class FakeNotifierNamespace {
   readonly calls: { id: string; method: string; args: unknown[] }[] = [];
   listeners = 2;
+  /** What another Worker copy's schema reference answers. */
+  schemaAnswer: unknown = null;
   #id = "";
 
   idFromName(name: string): string {
@@ -16,8 +18,16 @@ export class FakeNotifierNamespace {
     return this;
   }
 
-  async thisIsWhereIAm(listenerId: string, callback: () => void): Promise<void> {
-    this.#record("thisIsWhereIAm", listenerId, callback);
+  async thisIsWhereIAm(
+    listenerId: string, doorbell: (() => void) | null, schemaSource: () => unknown, needSchema: boolean,
+  ): Promise<unknown> {
+    this.#record("thisIsWhereIAm", listenerId, doorbell, schemaSource, needSchema);
+    return needSchema ? this.schemaAnswer : null;
+  }
+
+  async askForSchema(): Promise<unknown> {
+    this.#record("askForSchema");
+    return this.schemaAnswer;
   }
 
   async iAmGone(listenerId: string): Promise<void> {

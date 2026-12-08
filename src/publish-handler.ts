@@ -12,8 +12,10 @@ import type { SchemaRegistry } from "./schema-registry.ts";
  *
  * Validates `data` against the channel's schema, sends it to the channel's queue and
  * rings the channel's Notifier, which wakes the subscribers so they pull it.
- * If this Worker copy doesn't hold the schema it answers 428: send the request again
- * with "schema" added. The schema must hash to the value in channel_id.
+ * If this Worker copy doesn't hold the schema it asks the channel's Notifier, which
+ * asks the other copies' schema caches through their references. Only if none
+ * answers does it reply 428: send the request again with "schema" added. Either way
+ * the schema must hash to the value in channel_id.
  */
 export class PublishHandler {
   readonly #client: QueueClient;
@@ -77,6 +79,11 @@ export class PublishHandler {
   async #ensureSchema(channelId: ChannelId, schema: unknown): Promise<Response | null> {
     if (this.#registry.has(channelId.schemaHash)) return null;
     if (schema === undefined) {
+      const fetched = await this.#notifier.fetchSchema(channelId.toString()).catch((err) => {
+        console.error("schema lookup failed", err);
+        return false;
+      });
+      if (fetched) return null;
       return Response.json(
         { error: "schema required", detail: "resend this request with the channel's schema included" },
         { status: 428 },

@@ -3,6 +3,8 @@ export class FakeChannelNotifier {
   readonly listeners = new Map<string, () => void>();
   readonly calls: { method: string; args: unknown[] }[] = [];
   failRing = false;
+  /** What fetchSchema does: by default no other Worker copy holds the schema. */
+  onFetchSchema: () => boolean = () => false;
 
   async listen(channelId: string, listenerId: string, callback: () => void): Promise<void> {
     this.#record("listen", channelId, listenerId);
@@ -12,6 +14,15 @@ export class FakeChannelNotifier {
   async leave(channelId: string, listenerId: string): Promise<void> {
     this.#record("leave", channelId, listenerId);
     this.listeners.delete(listenerId);
+  }
+
+  async fetchSchema(channelId: string): Promise<boolean> {
+    this.#record("fetchSchema", channelId);
+    return this.onFetchSchema();
+  }
+
+  async offerSchema(channelId: string, holdMs: number): Promise<void> {
+    this.#record("offerSchema", channelId, holdMs);
   }
 
   async ring(channelId: string): Promise<number> {

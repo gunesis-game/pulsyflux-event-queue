@@ -51,6 +51,24 @@ class PublishHandlerTest extends TestSuite {
     assert.equal(res.status, 428);
   }
 
+  async getsTheSchemaFromAnotherWorkerCopy(): Promise<void> {
+    const f = new Fixtures();
+    const channelId = await this.#channel(f, false);
+    const hash = await f.schemaHash();
+    f.notifier.onFetchSchema = () => f.registry.register(hash, f.schema) === null;
+    const res = await this.#handler(f).handle(f.post("/publish", { channel_id: channelId, data: { message: "hi" } }));
+    assert.equal(res.status, 202);
+    assert.deepEqual(f.notifier.callsTo("fetchSchema"), [[channelId]]);
+  }
+
+  async answers428WhenTheLookupFails(): Promise<void> {
+    const f = new Fixtures();
+    const channelId = await this.#channel(f, false);
+    f.notifier.onFetchSchema = () => { throw new Error("notifier unavailable"); };
+    const res = await this.#handler(f).handle(f.post("/publish", { channel_id: channelId, data: { message: "hi" } }));
+    assert.equal(res.status, 428);
+  }
+
   async acceptsTheResentSchema(): Promise<void> {
     const f = new Fixtures();
     const channelId = await this.#channel(f, false);

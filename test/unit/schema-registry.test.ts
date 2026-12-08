@@ -20,6 +20,13 @@ class SchemaRegistryTest extends TestSuite {
     assert.ok(registry.validate("h", {}).length > 0);
   }
 
+  returnsTheRegisteredSchema(): void {
+    const registry = new SchemaRegistry("2020-12");
+    assert.equal(registry.schema("h"), null);
+    registry.register("h", this.#schema);
+    assert.deepEqual(registry.schema("h"), this.#schema);
+  }
+
   validatingAnUnknownSchemaThrows(): void {
     assert.throws(() => new SchemaRegistry("2020-12").validate("missing", {}), /not registered/);
   }

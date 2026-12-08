@@ -24,6 +24,12 @@ export interface AppConfig {
   readonly cors: Record<string, string>;
   /** How often, and how far apart, a new channel's queue is checked until it accepts pulls. */
   readonly consumerReady: { readonly attempts: number; readonly delayMs: number };
+  /**
+   * How long the Worker copy that created a channel keeps its schema reference with
+   * the channel's Notifier after answering, so a publish that follows on another copy
+   * finds the schema. Must stay under waitUntil's 30 s limit.
+   */
+  readonly schemaHoldMs: number;
   /** Everything but maxSubrequests, which comes from Env. */
   readonly subscription: Omit<SubscriptionSettings, "maxSubrequests">;
 }

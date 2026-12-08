@@ -19,6 +19,7 @@ const container = new Container({
   maxQueueNameLength: 63,
   messageRetentionHours: 24,
   consumerReady: { attempts: 10, delayMs: 500 }, // up to ~5 s, once per new channel
+  schemaHoldMs: 25_000, // under waitUntil's 30 s limit
   cors: {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",

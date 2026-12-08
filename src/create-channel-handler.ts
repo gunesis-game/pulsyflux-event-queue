@@ -1,6 +1,7 @@
 import type { ChannelDirectory } from "./channel-directory.ts";
 import type { ChannelId } from "./channel-id.ts";
 import type { ChannelIdParser } from "./channel-id-parser.ts";
+import type { ChannelNotifier } from "./channel-notifier.ts";
 import type { JsonBodyReader } from "./json-body-reader.ts";
 import { QueueApiError } from "./queue-api-error.ts";
 import type { QueueClient } from "./queue-client.ts";
@@ -18,6 +19,10 @@ import type { SchemaRegistry } from "./schema-registry.ts";
  * times, `readyDelayMs` apart (each check is one Queue read). This happens once per
  * channel, at creation; nothing waits like this afterwards. If the queue never gets
  * ready it is deleted and the answer is 503, so the same create can simply be retried.
+ *
+ * After answering 201 this Worker copy keeps a reference to its schema cache with the
+ * channel's Notifier for `schemaHoldMs` (in waitUntil), so a publish that follows on
+ * another copy gets the schema from here instead of a 428.
  */
 export class CreateChannelHandler {
   readonly #client: QueueClient;
@@ -29,6 +34,8 @@ export class CreateChannelHandler {
   readonly #maxQueues: number;
   readonly #readyAttempts: number;
   readonly #readyDelayMs: number;
+  readonly #notifier: ChannelNotifier;
+  readonly #schemaHoldMs: number;
 
   constructor(
     client: QueueClient,
@@ -40,6 +47,8 @@ export class CreateChannelHandler {
     maxQueues: number,
     readyAttempts: number,
     readyDelayMs: number,
+    notifier: ChannelNotifier,
+    schemaHoldMs: number,
   ) {
     this.#client = client;
     this.#directory = directory;
@@ -50,9 +59,11 @@ export class CreateChannelHandler {
     this.#maxQueues = maxQueues;
     this.#readyAttempts = readyAttempts;
     this.#readyDelayMs = readyDelayMs;
+    this.#notifier = notifier;
+    this.#schemaHoldMs = schemaHoldMs;
   }
 
-  async handle(req: Request): Promise<Response> {
+  async handle(req: Request, ctx: ExecutionContext): Promise<Response> {
     const body = await this.#reader.read(req);
     if (body instanceof Response) return body;
     const { name, schema } = body;
@@ -81,6 +92,11 @@ export class CreateChannelHandler {
     if (queueId instanceof Response) return queueId;
 
     this.#directory.remember(channelId, queueId);
+    ctx.waitUntil(
+      this.#notifier
+        .offerSchema(channelId.toString(), this.#schemaHoldMs)
+        .catch((err) => console.error("schema offer failed", err)),
+    );
     return Response.json({ channel_id: channelId.toString() }, { status: 201 });
   }
 

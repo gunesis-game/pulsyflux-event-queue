@@ -21,11 +21,13 @@ an ordinary client of the public API and never shapes how the API behaves.
 POST /channels {name, schema}  ──▶ create queue "ch-<channel_id>" + HTTP pull consumer
                                    ──▶ wait until the queue accepts pulls
                                    ◀── 201 {channel_id: "<name>-<schema hash>"}
+                                   ──▶ for 25 s: leave a reference to this copy's schema cache with the Notifier
 
-POST /publish {channel_id, data} ──▶ validate data against the schema ──▶ send to the channel's queue
+POST /publish {channel_id, data} ──▶ schema not in this copy? ask the Notifier, which asks the references
+                                   ──▶ validate data against the schema ──▶ send to the channel's queue
                                    ──▶ ring the channel's Notifier ──▶ calls every listening subscriber
 
-GET /subscribe?channel_id=…      ──▶ leave a callback with the channel's Notifier, then wait
+GET /subscribe?channel_id=…      ──▶ leave a doorbell and a schema reference with the Notifier, then wait
                                    ◀── SSE stream ◀── on each ring: pull + ack from the channel's queue
 ```
 
@@ -36,16 +38,27 @@ GET /subscribe?channel_id=…      ──▶ leave a callback with the channel's
   in the queue; the Notifier keeps only the callbacks, in memory. A callback that fails
   (its subscriber died without saying goodbye) is dropped. When nobody listens it holds
   nothing, and Cloudflare may hibernate or evict it.
+- **The Notifier also holds references to the Worker copies' schema caches**, never the
+  schemas. In the same `thisIsWhereIAm` call a Worker run leaves a second callback that
+  answers with the channel's schema from its own memory. A callback works only while the
+  run that left it is alive
+  ([RPC lifecycle](https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/)),
+  so the holders are: every open SSE stream, and the copy that created the channel, which
+  keeps its run open for 25 s after answering 201 (`waitUntil`; the limit is 30 s).
 
 - **channel_id** is `<name>-<schema hash>`: the channel name plus the first 32 hex
   characters of SHA-256 over the schema with its object keys sorted. The channel's queue
   is named `ch-<channel_id>`, so the queue itself records the channel and its schema hash.
-- **The schema lives in memory.** A queue can hold only messages, so the schema is kept in
-  the Worker's memory when the channel is created and when it is first published with.
-  Cloudflare runs many short-lived copies of a Worker, each with its own memory, so a
-  copy may not have it. Then publish answers **`428 schema required`**, and the
-  publisher resends the same request with `"schema"` added. The schema must hash to the
-  value in `channel_id`, so it cannot be swapped.
+- **A channel's queue and its schema belong together.** Every message in a queue complies
+  with that queue's schema. A queue can hold only messages, so the schema lives in the
+  memory of the Worker copies that have seen it. Cloudflare runs many short-lived copies,
+  each with its own memory, so the copy that serves a request may not have it. It then
+  asks the channel's Notifier, which asks the schema references above until one answers.
+  So a channel created and then published to on another copy works, and so does any
+  channel with an open subscriber. Only when no holder is alive (no subscriber, and more
+  than 25 s since creation) does publish answer **`428 schema required`**; the publisher
+  resends with `"schema"` added. A schema from another copy or from the publisher must
+  hash to the value in `channel_id`, so it cannot be swapped.
 - **Validation** runs at runtime with
   [`@cfworker/json-schema`](https://github.com/cfworker/cfworker/tree/main/packages/json-schema)
   (JSON Schema draft 2020-12). Ajv cannot be used here: it compiles schemas with
@@ -115,7 +128,7 @@ not a Queue operation, so it doesn't count against the daily quota.
 | Status | Meaning |
 |---|---|
 | `202 {"queued": true, "id": "<event id>"}` | Valid and queued |
-| `428` | This Worker copy doesn't have the schema: resend with `"schema": { … }` added |
+| `428` | No live Worker copy holds the schema: resend with `"schema": { … }` added |
 | `409` | The schema sent doesn't match `channel_id` |
 | `422` | Invalid `channel_id`, missing `data`, or `data` fails the schema (errors in `details`) |
 | `404` | No such channel |
@@ -194,9 +207,14 @@ a channel; it doesn't poll.
   costs a write, a read and a delete. Every subscriber is woken and pulls, and **a pull
   costs a read even when it finds nothing**, so with N subscribers a message costs about
   N + 2 operations. Waiting costs nothing.
-- **Creating a channel** costs one Queue read per readiness check, usually one or two.
-- **Durable Object requests** (Workers Free: 100,000/day): one per publish (the ring) and
-  two per stream (join and leave). The Notifier is billed for duration only while it
+- **Creating a channel** costs one Queue read per readiness check, usually one or two,
+  and 2 Durable Object requests (leaving and removing the schema reference). Holding the
+  reference for 25 s uses no Worker CPU; it keeps the Notifier awake about 25 s longer,
+  ≈ 3.2 GB-s at 128 MB.
+- **Durable Object requests** (Workers Free: 100,000/day): one per publish (the ring),
+  plus one when the serving copy lacks the schema and asks the Notifier; two per stream
+  (join and leave: the schema reference and, if needed, the schema itself come in the
+  same join call); two per channel created. The Notifier is billed for duration only while it
   can't hibernate. Whether holding callbacks keeps it awake isn't documented; if it
   does, each channel with a listener uses up to ≈ 11,000 of the 13,000 GB-s free per
   day. Over a free limit, Durable Object calls fail rather than bill.
@@ -228,22 +246,22 @@ every dependency injected through constructors. The coding rules are in
 | `list-channels-handler.ts` | `ListChannelsHandler` | `GET /channels`: the account's channels, from queue names |
 | `limits-handler.ts` | `LimitsHandler` | `GET /limits`: queue usage and the deploy's limits |
 | `service-limits.ts` | `ServiceLimits` (interface) | The limits `GET /limits` reports |
-| `create-channel-handler.ts` | `CreateChannelHandler` | `POST /channels`: checks name, schema and queue limit; creates the queue and pull consumer and waits until it accepts pulls |
-| `publish-handler.ts` | `PublishHandler` | `POST /publish`: ensures the schema (428 flow), validates `data`, sends the event, rings the Notifier |
+| `create-channel-handler.ts` | `CreateChannelHandler` | `POST /channels`: checks name, schema and queue limit; creates the queue and pull consumer and waits until it accepts pulls; then offers its schema reference for 25 s |
+| `publish-handler.ts` | `PublishHandler` | `POST /publish`: ensures the schema (from another copy, else 428), validates `data`, sends the event, rings the Notifier |
 | `subscribe-handler.ts` | `SubscribeHandler` | `GET /subscribe`: finds the channel's queue and starts a `Subscription` |
 | `subscription-factory.ts` | `SubscriptionFactory` | Creates a `Subscription` and its `SseStream` per subscriber |
 | `subscription.ts` | `Subscription` | Behind one SSE stream: listens to the Notifier, and on each ring pulls → writes → acks, within the subrequest budget |
 | `subscription-settings.ts` | `SubscriptionSettings` (interface) | Batch size, visibility timeout, heartbeat, reconnect delay, subrequest budget |
 | `doorbell.ts` | `Doorbell` | Wakes a waiting `Subscription`; keeps a ring that comes while it's busy |
-| `notifier.ts` | `Notifier` (Durable Object, re-exported by `index.ts`) | A channel's doorbell: holds subscriber callbacks in memory and calls them on publish |
-| `listener-list.ts` | `ListenerList` | The Notifier's callbacks by listener id; drops ones that fail |
-| `channel-notifier.ts` | `ChannelNotifier` | Reaches a channel's Notifier: listen, leave, ring |
+| `notifier.ts` | `Notifier` (Durable Object, re-exported by `index.ts`) | A channel's doorbell: holds subscriber callbacks and schema-cache references in memory; rings on publish, asks for the schema on request |
+| `listener-list.ts` | `ListenerList` | The Notifier's callbacks by listener id: call all, or ask in turn for the first answer; drops ones that fail |
+| `channel-notifier.ts` | `ChannelNotifier` | Reaches a channel's Notifier: listen, leave, ring; leaves this copy's schema reference and takes in schemas from others (hash-checked) |
 | `sse-stream.ts` | `SseStream` | SSE response body: events, comments, retry hint |
 | `channel-id.ts` | `ChannelId` | A channel's name and schema hash; formats `<name>-<hash>` and its queue name |
 | `channel-id-parser.ts` | `ChannelIdParser` | Creates and parses channel ids, recognises channel queues, checks names |
 | `channel-directory.ts` | `ChannelDirectory` | Channel id → queue id cache; name-in-use checks |
 | `schema-hasher.ts` | `SchemaHasher` | Canonical JSON and the SHA-256 schema hash |
-| `schema-registry.ts` | `SchemaRegistry` | In-memory `@cfworker/json-schema` validators keyed by hash |
+| `schema-registry.ts` | `SchemaRegistry` | This copy's schema cache: schemas and `@cfworker/json-schema` validators keyed by hash |
 | `json-body-reader.ts` | `JsonBodyReader` | Reads a JSON-object body within the size limit |
 | `queue-client.ts` | `QueueClient` | Queues REST API: list, create, add pull consumer, check it is live, delete, send, pull, ack |
 | `queue-api-error.ts` | `QueueApiError` | A failed Queues API call, with its HTTP status |

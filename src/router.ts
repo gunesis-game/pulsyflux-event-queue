@@ -51,7 +51,7 @@ export class Router {
   #dispatch(route: string, req: Request, ctx: ExecutionContext): Promise<Response> | Response {
     switch (route) {
       case "POST /channels":
-        return this.#createChannel.handle(req);
+        return this.#createChannel.handle(req, ctx);
       case "GET /channels":
         return this.#listChannels.handle();
       case "GET /limits":
