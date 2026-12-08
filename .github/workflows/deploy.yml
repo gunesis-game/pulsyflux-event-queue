@@ -5,6 +5,9 @@ name: Deploy worker
 on:
   push:
     branches: [main]
+    # Docs don't change the Worker: a push that only touches Markdown runs nothing.
+    paths-ignore:
+      - "**/*.md"
   workflow_dispatch:
 
 concurrency:

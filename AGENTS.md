@@ -3,6 +3,37 @@
 Rules for anyone, human or AI agent, changing this repository. For what the service
 does, its API, limits, configuration and deployment, read [README.md](README.md) first.
 
+## Cost and quota rules (these come first)
+
+The service must cost nothing. These rules outrank convenience, speed and features.
+
+- **Zero cost, always.** It runs on Workers Free and stays there. No change may cause a
+  bill, need a paid plan, or add a product that can bill. Storing data is cost: nothing
+  is stored beyond the queue messages themselves (see "Architecture rules").
+- **Stay WAY below every free limit**, not just under it. Design for a small fraction
+  of each quota (Worker requests, subrequests per request, Queue operations, Durable
+  Object requests and duration) so normal use never comes near a limit. Being under a
+  limit is not good enough.
+- **Every change counts its cost.** Before making a change, work out which quotas it
+  touches and how much it spends per request, per message, per channel and per day, and
+  how far below the limit that keeps. Write the numbers into README.md, "Behaviour and
+  limits". A change that can't be counted doesn't go in.
+- **Choose the cheapest working design.** Fewer subrequests, fewer Queue operations,
+  fewer Durable Object calls. Never spend quota on polling, retries, refreshes or
+  anything cosmetic. Waiting and idling must cost nothing.
+
+## Proposing options
+
+- **Research before proposing.** Don't put an option, design, product or setting to the
+  user until you have researched it thoroughly and exhausted the alternatives: read the
+  current Cloudflare docs and API spec, check limits and pricing against the source
+  (never quote numbers from memory), and try every zero-cost approach within the
+  existing design first.
+- **Only offer what passes the cost rules.** Don't offer storage, databases, paid plans
+  or new products as alternatives. Present only options that keep the service free and
+  far below its limits, say what you checked, and say plainly when no option passes
+  rather than offering one that doesn't.
+
 ## Architecture rules
 
 - **Cloudflare Queues is the only storage.** Nothing is stored except queue messages:
@@ -71,6 +102,12 @@ does, its API, limits, configuration and deployment, read [README.md](README.md)
 
 ## Dashboard rules
 
+- **The API is the product; the dashboard serves it.** The dashboard is a helper for
+  understanding and trying the API: one client among many, using only the public API,
+  exactly as any other client would. It never drives the API's design or behaviour.
+  Don't add, change or relax an endpoint, field, status code or rule to suit the
+  dashboard, and don't change the dashboard to hide how the API behaves. The API
+  decides; the dashboard follows and shows it as it is.
 - **Plain JavaScript ES modules in `public/js/`, no build step and no dependencies.**
   Browsers can't strip types, so the dashboard is `.js` with JSDoc types. No frameworks,
   CDNs, web fonts or other outside requests.
@@ -118,7 +155,9 @@ does, its API, limits, configuration and deployment, read [README.md](README.md)
 - Node 26.13.1 and pnpm 12.24.0 (pinned in `package.json`). Install with `pnpm install`.
 - One GitHub workflow, `.github/workflows/deploy.yml`, runs on push to `main` as four
   jobs, each needing the previous: **build** (bundle, resolve account) → **unit-tests**
-  → **e2e** → **deploy**. Nothing deploys unless every test passed.
+  → **e2e** → **deploy**. Nothing deploys unless every test passed. A push that changes
+  only Markdown (`**/*.md`) doesn't run it: docs don't change the Worker, and a run
+  spends Queue operations in the E2E tests. Keep it that way.
 - Before finishing a change:
   - `pnpm build` (wrangler dry run) must bundle cleanly.
   - `pnpm test` must pass.

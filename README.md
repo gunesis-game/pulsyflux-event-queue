@@ -12,6 +12,9 @@ doorbell that wakes subscribers when something is published.
 A dashboard at [`/`](https://messagebus.gunesis.net/) shows the limits and quotas, builds
 schemas for new channels, and simulates publishers and subscribers.
 
+**The API is the product.** The dashboard only helps you understand and try it: it is
+an ordinary client of the public API and never shapes how the API behaves.
+
 ## How it works
 
 ```
@@ -147,7 +150,8 @@ events.onmessage = (e) => console.log(JSON.parse(e.data));
 
 Open [`https://messagebus.gunesis.net/`](https://messagebus.gunesis.net/). The page is
 served from `public/` as Workers assets, before the Worker runs, and uses only the API
-above.
+above, like any other client. It shows the API as it is; nothing in the API exists for
+the dashboard's sake.
 
 - **Limits and quotas.** Queues in the account against `MAX_QUEUES`; Queue operations
   today against the daily quota; what one message costs with the subscribers you're running;
@@ -305,6 +309,7 @@ Claude to AGENTS.md), `wrangler.jsonc` (Worker config and limits) and
 
 Every push to `main` (or a manual run) runs `.github/workflows/deploy.yml` as four jobs.
 Each starts only if the one before it passed, so nothing deploys unless all tests pass.
+A push that changes only Markdown files runs nothing.
 
 ```
 build ──▶ unit-tests ──▶ e2e ──▶ deploy
