@@ -12,6 +12,8 @@ does, its API, limits, configuration and deployment, read [README.md](README.md)
   `Notifier`, is a doorbell, one per channel: it holds in memory only callbacks to the
   Worker runs with an open SSE stream, and a publish rings them so they pull. It never
   holds messages and writes nothing to its storage. Don't add other Durable Objects.
+  The one wait-and-retry is at channel creation: `POST /channels` answers only once
+  the new queue accepts pulls (a new pull consumer takes a moment to go live).
 - **Everything is dynamic.** Channels, their queues and their schemas are created at
   runtime through the public `POST /channels` endpoint. There is no build step and no
   build-time schema registration.

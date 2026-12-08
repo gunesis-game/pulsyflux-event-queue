@@ -22,6 +22,8 @@ export interface AppConfig {
   /** How long an unread message is kept (Workers Free: 24 hours). */
   readonly messageRetentionHours: number;
   readonly cors: Record<string, string>;
+  /** How often, and how far apart, a new channel's queue is checked until it accepts pulls. */
+  readonly consumerReady: { readonly attempts: number; readonly delayMs: number };
   /** Everything but maxSubrequests, which comes from Env. */
   readonly subscription: Omit<SubscriptionSettings, "maxSubrequests">;
 }

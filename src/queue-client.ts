@@ -41,6 +41,21 @@ export class QueueClient {
     await this.#request("POST", `/${queueId}/consumers`, { type: "http_pull" });
   }
 
+  /**
+   * Whether the queue's pull consumer is live yet: a new consumer takes a moment to
+   * switch the queue to pull mode, and until then a pull answers 405. Costs one Queue
+   * read; call it only on a queue nobody has published to (it may lease a message).
+   */
+  async isPullable(queueId: string): Promise<boolean> {
+    try {
+      await this.pullMessages(queueId, 1, 1_000);
+      return true;
+    } catch (err) {
+      if (err instanceof QueueApiError && err.status === 405) return false;
+      throw err;
+    }
+  }
+
   async deleteQueue(queueId: string): Promise<void> {
     await this.#request("DELETE", `/${queueId}`);
   }

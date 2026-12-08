@@ -108,6 +108,15 @@ jobs:
         if: always()
         run: cat wrangler-dev.log || true
 
+      # The API can answer 200 while the Worker fails behind it (an SSE stream that
+      # errors just closes), so any error the Worker logged fails the job.
+      - name: Fail on Worker errors
+        run: |
+          if grep -q 'ERROR' wrangler-dev.log; then
+            echo "::error::The Worker logged errors during the E2E tests; see the Worker log step."
+            exit 1
+          fi
+
       - name: Remove local secrets
         if: always()
         run: rm -f .dev.vars

@@ -6,6 +6,8 @@ export class FakeQueueClient {
   queues: QueueInfo[] = [];
   pulls: PulledMessage[][] = [];
   failAddPullConsumer = false;
+  /** How many isPullable checks answer false before the queue is ready. */
+  notPullableFor = 0;
   readonly calls: { method: string; args: unknown[] }[] = [];
 
   async listQueues(): Promise<QueueInfo[]> {
@@ -23,6 +25,13 @@ export class FakeQueueClient {
   async addPullConsumer(queueId: string): Promise<void> {
     this.#record("addPullConsumer", queueId);
     if (this.failAddPullConsumer) throw new Error("consumer failed");
+  }
+
+  async isPullable(queueId: string): Promise<boolean> {
+    this.#record("isPullable", queueId);
+    if (this.notPullableFor <= 0) return true;
+    this.notPullableFor--;
+    return false;
   }
 
   async deleteQueue(queueId: string): Promise<void> {

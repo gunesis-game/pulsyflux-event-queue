@@ -75,30 +75,31 @@ class ChannelLifecycleTest extends TestSuite {
     return fetch(`${this.#base}${path}`, { method: "POST", body: JSON.stringify(body) });
   }
 
-  /** Reads the channel's SSE stream until `marker` appears or the time runs out. */
+  /**
+   * Reads ONE connection of the channel's SSE stream until `marker` appears. It does
+   * not reconnect: a stream that ends early (a server error closes it) fails the test,
+   * as does running out of time.
+   */
   async #readStreamUntil(marker: string, timeoutMs: number): Promise<string> {
-    const deadline = Date.now() + timeoutMs;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     let text = "";
-    while (Date.now() < deadline && !text.includes(marker)) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), deadline - Date.now());
-      try {
-        const res = await fetch(`${this.#base}/subscribe?channel_id=${this.#channelId}`, { signal: controller.signal });
-        assert.equal(res.status, 200);
-        const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break; // stream ended (subrequest budget): reconnect
-          text += value;
-          if (text.includes(marker)) break;
-        }
-        await reader.cancel().catch(() => {});
-      } catch (err) {
-        if (!controller.signal.aborted) throw err;
-      } finally {
-        clearTimeout(timer);
-        controller.abort();
+    try {
+      const res = await fetch(`${this.#base}/subscribe?channel_id=${this.#channelId}`, { signal: controller.signal });
+      assert.equal(res.status, 200);
+      const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+      while (!text.includes(marker)) {
+        const { value, done } = await reader.read();
+        if (done) assert.fail(`stream ended before ${marker}; stream was:\n${text}`);
+        text += value;
       }
+      await reader.cancel().catch(() => {});
+    } catch (err) {
+      if (controller.signal.aborted) assert.fail(`no ${marker} within ${timeoutMs} ms; stream was:\n${text}`);
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
     }
     return text;
   }

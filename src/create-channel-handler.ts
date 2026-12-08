@@ -12,6 +12,12 @@ import type { SchemaRegistry } from "./schema-registry.ts";
  *
  * Creates the channel's queue with an HTTP pull consumer and keeps the schema in
  * memory. Refuses once the account holds `maxQueues` queues.
+ *
+ * A new pull consumer takes a moment to go live, and until then a pull fails. So it
+ * answers 201 only once the queue accepts pulls: it checks up to `readyAttempts`
+ * times, `readyDelayMs` apart (each check is one Queue read). This happens once per
+ * channel, at creation; nothing waits like this afterwards. If the queue never gets
+ * ready it is deleted and the answer is 503, so the same create can simply be retried.
  */
 export class CreateChannelHandler {
   readonly #client: QueueClient;
@@ -21,6 +27,8 @@ export class CreateChannelHandler {
   readonly #parser: ChannelIdParser;
   readonly #reader: JsonBodyReader;
   readonly #maxQueues: number;
+  readonly #readyAttempts: number;
+  readonly #readyDelayMs: number;
 
   constructor(
     client: QueueClient,
@@ -30,6 +38,8 @@ export class CreateChannelHandler {
     parser: ChannelIdParser,
     reader: JsonBodyReader,
     maxQueues: number,
+    readyAttempts: number,
+    readyDelayMs: number,
   ) {
     this.#client = client;
     this.#directory = directory;
@@ -38,6 +48,8 @@ export class CreateChannelHandler {
     this.#parser = parser;
     this.#reader = reader;
     this.#maxQueues = maxQueues;
+    this.#readyAttempts = readyAttempts;
+    this.#readyDelayMs = readyDelayMs;
   }
 
   async handle(req: Request): Promise<Response> {
@@ -72,7 +84,10 @@ export class CreateChannelHandler {
     return Response.json({ channel_id: channelId.toString() }, { status: 201 });
   }
 
-  /** Creates the queue and its pull consumer; removes the queue if the consumer fails. */
+  /**
+   * Creates the queue and its pull consumer and waits until the queue accepts pulls.
+   * Removes the queue if the consumer fails or never gets ready.
+   */
   async #createQueue(channelId: ChannelId): Promise<string | Response> {
     let queueId: string;
     try {
@@ -85,10 +100,25 @@ export class CreateChannelHandler {
     }
     try {
       await this.#client.addPullConsumer(queueId);
+      if (!(await this.#waitUntilPullable(queueId))) {
+        await this.#client.deleteQueue(queueId);
+        return Response.json(
+          { error: "the channel's queue did not get ready in time; try again" },
+          { status: 503, headers: { "Retry-After": "5" } },
+        );
+      }
     } catch (err) {
       await this.#client.deleteQueue(queueId).catch(() => {}); // don't leave a queue nobody can read
       throw err;
     }
     return queueId;
+  }
+
+  async #waitUntilPullable(queueId: string): Promise<boolean> {
+    for (let attempt = 1; attempt <= this.#readyAttempts; attempt++) {
+      if (await this.#client.isPullable(queueId)) return true;
+      if (attempt < this.#readyAttempts) await new Promise((resolve) => setTimeout(resolve, this.#readyDelayMs));
+    }
+    return false;
   }
 }

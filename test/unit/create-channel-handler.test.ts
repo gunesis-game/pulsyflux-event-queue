@@ -5,9 +5,10 @@ import { Fixtures } from "../support/fixtures.ts";
 import { TestSuite } from "../support/test-suite.ts";
 
 class CreateChannelHandlerTest extends TestSuite {
-  #handler(f: Fixtures, maxQueues = 10_000): CreateChannelHandler {
+  #handler(f: Fixtures, maxQueues = 10_000, readyAttempts = 3): CreateChannelHandler {
     return new CreateChannelHandler(
       f.client as unknown as QueueClient, f.directory, f.registry, f.hasher, f.parser, f.reader, maxQueues,
+      readyAttempts, 0,
     );
   }
 
@@ -19,7 +20,30 @@ class CreateChannelHandlerTest extends TestSuite {
     assert.deepEqual(await res.json(), { channel_id: `orders-${hash}` });
     assert.deepEqual(f.client.callsTo("createQueue"), [[`ch-orders-${hash}`]]);
     assert.deepEqual(f.client.callsTo("addPullConsumer"), [[`id-ch-orders-${hash}`]]);
+    assert.deepEqual(f.client.callsTo("isPullable"), [[`id-ch-orders-${hash}`]]);
     assert.ok(f.registry.has(hash));
+  }
+
+  async waitsUntilTheQueueAcceptsPulls(): Promise<void> {
+    const f = new Fixtures();
+    f.client.notPullableFor = 2;
+    const res = await this.#handler(f).handle(f.post("/channels", { name: "orders", schema: f.schema }));
+    assert.equal(res.status, 201);
+    assert.equal(f.client.callsTo("isPullable").length, 3);
+    assert.equal(f.client.callsTo("deleteQueue").length, 0);
+  }
+
+  async deletesTheQueueWhenItNeverGetsReady(): Promise<void> {
+    const f = new Fixtures();
+    f.client.notPullableFor = 99;
+    const res = await this.#handler(f, 10_000, 3).handle(f.post("/channels", { name: "orders", schema: f.schema }));
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get("Retry-After"), "5");
+    assert.equal(f.client.callsTo("isPullable").length, 3);
+    assert.equal(f.client.queues.length, 0);
+    const hash = await f.schemaHash();
+    const lookup = await f.directory.queueIdFor(f.client as unknown as QueueClient, f.parser.parse(`orders-${hash}`)!);
+    assert.equal(lookup, null);
   }
 
   async rejectsAnInvalidName(): Promise<void> {

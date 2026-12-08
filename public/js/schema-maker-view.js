@@ -418,7 +418,7 @@ export class SchemaMakerView extends EventTarget {
         this.#dialog.close();
         this.dispatchEvent(new CustomEvent("created", { detail: { channelId: res.body.channel_id } }));
       } else {
-        const why = { 409: "That name is already in use.", 507: "The account's queue limit is reached." }[res.status];
+        const why = { 409: "That name is already in use.", 503: "The new queue didn't get ready in time; try again.", 507: "The account's queue limit is reached." }[res.status];
         ui.error.textContent = `${res.status}: ${why ?? res.body.error ?? "could not create the channel"}`;
       }
     } catch (err) {

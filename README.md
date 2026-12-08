@@ -16,6 +16,7 @@ schemas for new channels, and simulates publishers and subscribers.
 
 ```
 POST /channels {name, schema}  ──▶ create queue "ch-<channel_id>" + HTTP pull consumer
+                                   ──▶ wait until the queue accepts pulls
                                    ◀── 201 {channel_id: "<name>-<schema hash>"}
 
 POST /publish {channel_id, data} ──▶ validate data against the schema ──▶ send to the channel's queue
@@ -63,10 +64,16 @@ The service is served only at **`https://messagebus.gunesis.net`** (in the examp
 
 | Status | Meaning |
 |---|---|
-| `201 {"channel_id": "orders-3f2a…"}` | Channel and its queue created |
+| `201 {"channel_id": "orders-3f2a…"}` | Channel and its queue created, and the queue accepts pulls |
 | `409` | Name already in use |
 | `422` | Invalid name (1–25 chars of `a-z`, `0-9`, `-`; no leading/trailing `-`) or unusable schema |
+| `503` | The new queue didn't accept pulls in time; it was deleted, so retry the same request (`Retry-After: 5`) |
 | `507` | The account holds `MAX_QUEUES` queues; no more channels can be created |
+
+A new pull consumer takes a moment to go live; until then a pull fails with a 405. So
+the Worker answers `201` only once a test pull works: up to 10 tries, 500 ms apart.
+Each try is one Queue read. This is the only place the Worker waits and retries, and
+it happens once per channel.
 
 ### `GET /channels`
 
@@ -183,6 +190,7 @@ a channel; it doesn't poll.
   costs a write, a read and a delete. Every subscriber is woken and pulls, and **a pull
   costs a read even when it finds nothing**, so with N subscribers a message costs about
   N + 2 operations. Waiting costs nothing.
+- **Creating a channel** costs one Queue read per readiness check, usually one or two.
 - **Durable Object requests** (Workers Free: 100,000/day): one per publish (the ring) and
   two per stream (join and leave). The Notifier is billed for duration only while it
   can't hibernate. Whether holding callbacks keeps it awake isn't documented; if it
@@ -216,7 +224,7 @@ every dependency injected through constructors. The coding rules are in
 | `list-channels-handler.ts` | `ListChannelsHandler` | `GET /channels`: the account's channels, from queue names |
 | `limits-handler.ts` | `LimitsHandler` | `GET /limits`: queue usage and the deploy's limits |
 | `service-limits.ts` | `ServiceLimits` (interface) | The limits `GET /limits` reports |
-| `create-channel-handler.ts` | `CreateChannelHandler` | `POST /channels`: checks name, schema and queue limit; creates the queue and pull consumer |
+| `create-channel-handler.ts` | `CreateChannelHandler` | `POST /channels`: checks name, schema and queue limit; creates the queue and pull consumer and waits until it accepts pulls |
 | `publish-handler.ts` | `PublishHandler` | `POST /publish`: ensures the schema (428 flow), validates `data`, sends the event, rings the Notifier |
 | `subscribe-handler.ts` | `SubscribeHandler` | `GET /subscribe`: finds the channel's queue and starts a `Subscription` |
 | `subscription-factory.ts` | `SubscriptionFactory` | Creates a `Subscription` and its `SseStream` per subscriber |
@@ -233,7 +241,7 @@ every dependency injected through constructors. The coding rules are in
 | `schema-hasher.ts` | `SchemaHasher` | Canonical JSON and the SHA-256 schema hash |
 | `schema-registry.ts` | `SchemaRegistry` | In-memory `@cfworker/json-schema` validators keyed by hash |
 | `json-body-reader.ts` | `JsonBodyReader` | Reads a JSON-object body within the size limit |
-| `queue-client.ts` | `QueueClient` | Queues REST API: list, create, add pull consumer, delete, send, pull, ack |
+| `queue-client.ts` | `QueueClient` | Queues REST API: list, create, add pull consumer, check it is live, delete, send, pull, ack |
 | `queue-api-error.ts` | `QueueApiError` | A failed Queues API call, with its HTTP status |
 | `queue-info.ts` | `QueueInfo` (interface) | A queue as the API lists it |
 | `pulled-message.ts` | `PulledMessage` (interface) | A pulled message and its lease id |

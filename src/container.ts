@@ -50,6 +50,7 @@ export class Container {
     return new Router(
       new CreateChannelHandler(
         client, this.#directory, this.#registry, this.#hasher, this.#parser, this.#reader, limits.max_queues,
+        c.consumerReady.attempts, c.consumerReady.delayMs,
       ),
       new ListChannelsHandler(client, this.#directory, this.#parser),
       new LimitsHandler(client, this.#parser, limits),

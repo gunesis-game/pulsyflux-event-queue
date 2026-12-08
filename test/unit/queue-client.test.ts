@@ -77,6 +77,21 @@ class QueueClientTest extends TestSuite {
       await assert.rejects(this.#client.createQueue("x"), (err) => err instanceof QueueApiError && err.status === 409);
     });
   }
+
+  async isPullableOnlyOnceThePullConsumerIsLive(): Promise<void> {
+    const stub = new FetchStub([
+      Response.json({ success: false }, { status: 405 }),
+      Response.json({ result: { messages: [] } }),
+      Response.json({ success: false }, { status: 403 }),
+    ]);
+    await stub.run(async () => {
+      assert.equal(await this.#client.isPullable("q"), false);
+      assert.equal(await this.#client.isPullable("q"), true);
+      await assert.rejects(this.#client.isPullable("q"), (err) => err instanceof QueueApiError && err.status === 403);
+    });
+    assert.equal(stub.requests[0].url, "https://api.test/v4/accounts/acct/queues/q/messages/pull");
+    assert.deepEqual(stub.requests[0].body, { batch_size: 1, visibility_timeout_ms: 1_000 });
+  }
 }
 
 new QueueClientTest().register();
