@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { ChannelNotifier } from "../../src/channel-notifier.ts";
 import type { QueueClient } from "../../src/queue-client.ts";
 import { SubscribeHandler } from "../../src/subscribe-handler.ts";
 import { SubscriptionFactory } from "../../src/subscription-factory.ts";
@@ -8,8 +9,8 @@ import { TestSuite } from "../support/test-suite.ts";
 class SubscribeHandlerTest extends TestSuite {
   #handler(f: Fixtures): SubscribeHandler {
     const client = f.client as unknown as QueueClient;
-    const subscriptions = new SubscriptionFactory(client, {
-      maxSubrequests: 3, idleWaitMs: 0, batchSize: 10, visibilityTimeoutMs: 30_000, reconnectMs: 1_000,
+    const subscriptions = new SubscriptionFactory(client, f.notifier as unknown as ChannelNotifier, {
+      maxSubrequests: 5, heartbeatMs: 10_000, batchSize: 10, visibilityTimeoutMs: 30_000, reconnectMs: 1_000,
     });
     return new SubscribeHandler(client, f.directory, f.parser, subscriptions);
   }
@@ -29,6 +30,7 @@ class SubscribeHandlerTest extends TestSuite {
     const [text] = await Promise.all([res.text(), ...tasks]);
     assert.match(text as string, /id: e1\ndata: \{"id":"e1"\}/);
     assert.equal(f.client.callsTo("pullMessages")[0][0], "q1");
+    assert.deepEqual(f.notifier.callsTo("listen").map(([channel]) => channel), [`orders-${hash}`]);
   }
 
   async rejectsAnInvalidChannelId(): Promise<void> {

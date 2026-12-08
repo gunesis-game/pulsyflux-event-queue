@@ -29,7 +29,7 @@ export class SubscribeHandler {
     const queueId = await this.#directory.queueIdFor(this.#client, channelId);
     if (!queueId) return Response.json({ error: "channel not found" }, { status: 404 });
 
-    const subscription = this.#subscriptions.create(queueId, req.signal, 1); // 1: a possible queue lookup
+    const subscription = this.#subscriptions.create(channelId.toString(), queueId, req.signal, 1); // 1: a possible queue lookup
     ctx.waitUntil(subscription.run());
     return subscription.response();
   }

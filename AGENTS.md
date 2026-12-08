@@ -5,9 +5,13 @@ does, its API, limits, configuration and deployment, read [README.md](README.md)
 
 ## Architecture rules
 
-- **Cloudflare Queues is the only storage.** Nothing is stored except queue messages: no
-  Durable Objects (they bill while SSE connections hold them awake), no D1, no KV, no
-  Worker variables used as storage, no other products.
+- **Cloudflare Queues is the only storage.** Nothing is stored except queue messages:
+  no D1, no KV, no Durable Object storage, no Worker variables used as storage, no
+  other products.
+- **No polling.** Subscribers never pull on a timer. The one Durable Object class,
+  `Notifier`, is a doorbell, one per channel: it holds in memory only callbacks to the
+  Worker runs with an open SSE stream, and a publish rings them so they pull. It never
+  holds messages and writes nothing to its storage. Don't add other Durable Objects.
 - **Everything is dynamic.** Channels, their queues and their schemas are created at
   runtime through the public `POST /channels` endpoint. There is no build step and no
   build-time schema registration.
@@ -39,7 +43,8 @@ does, its API, limits, configuration and deployment, read [README.md](README.md)
 - **ES6 classes with methods.** All logic lives in class methods; there are no free
   functions, exported or not.
 - **One class per file.** A file exports exactly one class or one interface, nothing
-  else. Files live in `src/` and are named after their class in kebab-case
+  else. The one exception is `src/index.ts`, which must also re-export the `Notifier`
+  Durable Object class for the runtime. Files live in `src/` and are named after their class in kebab-case
   (`ChannelIdParser` → `src/channel-id-parser.ts`).
 - **No `static`.** No static methods, fields or blocks. Constants and settings are
   constructor parameters or instance fields.
@@ -47,7 +52,9 @@ does, its API, limits, configuration and deployment, read [README.md](README.md)
   settings in its constructor and stores them in `#private` fields. It does not create
   its own collaborators. Exceptions: value objects (`Response`, `Error` subclasses,
   `ChannelId` from `ChannelIdParser`), factories whose job is creating per-request
-  objects (`SubscriptionFactory`), and platform APIs (`fetch`, `crypto`).
+  objects (`SubscriptionFactory`), platform APIs (`fetch`, `crypto`), and the
+  `Notifier` Durable Object, which the runtime constructs (it creates its own
+  `ListenerList`).
 - **One composition root.** `src/container.ts` (`Container`) builds the object graph. The
   only module-level statement besides imports is `const container = new Container(...)`
   in `src/index.ts`; it holds the state that must outlive a request (schemas in memory,
@@ -73,8 +80,8 @@ does, its API, limits, configuration and deployment, read [README.md](README.md)
 - **Text goes into the page as text.** Build nodes with `Dom`; never assign
   `innerHTML`, since channel names and message data come from anyone.
 - **Stay honest about cost.** Anything that pulls, publishes or subscribes costs Queue
-  operations; the dashboard shows the estimate and never polls on its own beyond the
-  limits refresh (`GET /limits` lists queues: a REST call, not a Queue operation).
+  operations; the dashboard shows the estimate and never polls the service: it loads
+  `GET /limits` at start and after creating a channel.
 - **Match the Worker.** `public/js/schema-hasher.js` must hash exactly like
   `src/schema-hasher.ts`; a unit test compares them.
 

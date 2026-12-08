@@ -16,7 +16,7 @@ class LimitsHandlerTest extends TestSuite {
     max_queue_name_length: 63,
     message_retention_hours: 24,
     schema_draft: "2020-12",
-    idle_pull_interval_ms: 2_000,
+    heartbeat_interval_ms: 30_000,
     pull_batch_size: 10,
     visibility_timeout_ms: 30_000,
   };

@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { PublishHandler } from "../../src/publish-handler.ts";
+import type { ChannelNotifier } from "../../src/channel-notifier.ts";
 import type { QueueClient } from "../../src/queue-client.ts";
 import { Fixtures } from "../support/fixtures.ts";
 import { TestSuite } from "../support/test-suite.ts";
 
 class PublishHandlerTest extends TestSuite {
   #handler(f: Fixtures): PublishHandler {
-    return new PublishHandler(f.client as unknown as QueueClient, f.directory, f.registry, f.hasher, f.parser, f.reader);
+    return new PublishHandler(
+      f.client as unknown as QueueClient, f.directory, f.registry, f.hasher, f.parser, f.reader,
+      f.notifier as unknown as ChannelNotifier,
+    );
   }
 
   /** A channel whose queue exists; `known` puts its schema in memory. */
@@ -28,6 +32,16 @@ class PublishHandlerTest extends TestSuite {
     assert.equal(event.channel_id, channelId);
     assert.deepEqual(event.data, { message: "hi" });
     assert.equal(event.id, (await res.json()).id);
+    assert.deepEqual(f.notifier.callsTo("ring"), [[channelId]]);
+  }
+
+  async stillQueuesWhenTheNotifierFails(): Promise<void> {
+    const f = new Fixtures();
+    f.notifier.failRing = true;
+    const channelId = await this.#channel(f, true);
+    const res = await this.#handler(f).handle(f.post("/publish", { channel_id: channelId, data: { message: "hi" } }));
+    assert.equal(res.status, 202);
+    assert.equal(f.client.callsTo("sendMessage").length, 1);
   }
 
   async asksForTheSchemaWhenItIsNotInMemory(): Promise<void> {

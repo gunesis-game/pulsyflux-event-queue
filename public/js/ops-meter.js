@@ -2,7 +2,7 @@
  * Estimates the Queue operations this browser causes, for the dashboard's quota
  * gauge. It can't see the account's real usage; it counts what it drives:
  * a publish is 1 write, a delivered event 1 read + 1 delete (the ack), and an
- * empty pull (each `: ping`) 1 read. Today's count is kept per UTC day in storage.
+ * empty pull (each `: empty`) 1 read. A `: ping` heartbeat costs nothing. Today's count is kept per UTC day in storage.
  *
  * Dispatches "change" after each record.
  */

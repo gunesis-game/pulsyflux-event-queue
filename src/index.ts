@@ -2,6 +2,9 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { Container } from "./container.ts";
 import type { Env } from "./env.ts";
 
+// The Durable Object class must be exported by the Worker's main module.
+export { Notifier } from "./notifier.ts";
+
 // The one module-level object: the composition root, shared by every request this
 // Worker copy serves, so in-memory schemas and channel lookups survive between them.
 const container = new Container({
@@ -21,7 +24,7 @@ const container = new Container({
     "Access-Control-Allow-Headers": "Content-Type",
   },
   subscription: {
-    idleWaitMs: 2_000,
+    heartbeatMs: 30_000,
     batchSize: 10,
     visibilityTimeoutMs: 30_000,
     reconnectMs: 1_000,

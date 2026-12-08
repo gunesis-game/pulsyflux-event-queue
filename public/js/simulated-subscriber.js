@@ -1,8 +1,10 @@
 /**
  * One simulated subscriber: an SSE connection to a channel, with the counters the
- * dashboard shows. Every pull and ack is a subrequest against the stream's budget;
- * the service reserves 1 for the queue lookup, each `: ping` is an empty pull, and
- * each batch of events (those arriving in one network read) is a pull plus an ack.
+ * dashboard shows. The service waits for its channel's Notifier to ring and
+ * only then pulls. Subrequests against the stream's budget: 1 for the queue lookup,
+ * 1 to listen and 1 kept to leave the Notifier; each `: empty` (a ring whose pull
+ * found nothing) is a pull, and each batch of events (those arriving in one network
+ * read) is a pull plus an ack. A `: ping` is only a heartbeat and costs nothing.
  *
  * Dispatches "change" when its counters move and "delivery" (detail: { event }) for
  * each event it receives.
@@ -54,13 +56,13 @@ export class SimulatedSubscriber extends EventTarget {
 
   #open() {
     this.streams++;
-    this.budgetUsed = 1; // the service reserves one subrequest for the queue lookup
+    this.budgetUsed = 3; // queue lookup, listening to the Notifier, and leaving it
     this.lastError = "";
     this.#set("live");
   }
 
   #comment(text) {
-    if (text !== "ping") return;
+    if (text !== "empty") return;
     this.emptyPulls++;
     this.budgetUsed++;
     this.#meter.record(1);

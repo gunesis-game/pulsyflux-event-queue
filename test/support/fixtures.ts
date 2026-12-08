@@ -3,9 +3,10 @@ import { ChannelIdParser } from "../../src/channel-id-parser.ts";
 import { JsonBodyReader } from "../../src/json-body-reader.ts";
 import { SchemaHasher } from "../../src/schema-hasher.ts";
 import { SchemaRegistry } from "../../src/schema-registry.ts";
+import { FakeChannelNotifier } from "./fake-channel-notifier.ts";
 import { FakeQueueClient } from "./fake-queue-client.ts";
 
-/** A fresh set of collaborators wired like the Container does, around a FakeQueueClient. */
+/** A fresh set of collaborators wired like the Container does, around a FakeQueueClient and FakeChannelNotifier. */
 export class Fixtures {
   readonly schema = {
     type: "object",
@@ -14,6 +15,7 @@ export class Fixtures {
     additionalProperties: false,
   };
   readonly client = new FakeQueueClient();
+  readonly notifier = new FakeChannelNotifier();
   readonly parser = new ChannelIdParser("ch-", 32, 25);
   readonly hasher = new SchemaHasher(32);
   readonly registry = new SchemaRegistry("2020-12");

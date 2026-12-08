@@ -1,6 +1,7 @@
 /**
  * The limits and quotas strip: queue count, today's Queue operations (estimated from
- * this browser), the cost of idle subscribers, and the fixed limits as specs.
+ * this browser), what one message costs with the running subscribers, and the fixed
+ * limits as specs.
  */
 export class LimitsView {
   #root;
@@ -38,21 +39,21 @@ export class LimitsView {
     const d = this.#dom;
     const n = (v) => this.#number.format(v);
     const quota = l.queue_operations_per_day;
-    const perIdle = Math.round(86_400_000 / l.idle_pull_interval_ms);
-    const idleCost = usage.subscribers * perIdle;
-    const reconnectS = Math.round(((l.subrequests_per_stream - 1) * l.idle_pull_interval_ms) / 1000);
+    // Every publish rings every subscriber and each pulls once: the first gets the
+    // message and acks it, the others pull nothing. Waiting costs nothing.
+    const subscribers = Math.max(usage.subscribers, 1);
+    const perMessage = 1 + subscribers + 1;
+    const batches = Math.max(Math.floor((l.subrequests_per_stream - 3) / 2), 0);
 
     d.fill(this.#root,
       this.#tile("Queues in the account", n(queues.used), `/ ${n(queues.max)}`, queues.used / queues.max, 0.7,
         `${n(queues.channels)} channel queues · ${n(queues.used - queues.channels)} other`),
       this.#tile("Queue operations today", n(usage.today), `/ ${n(quota)}`, usage.today / quota, 0.7,
         `estimated from this browser · pace ${n(usage.pace)}/day`),
-      this.#tile("Idle subscriber cost", n(idleCost), "ops / day", idleCost / quota, 0.7,
-        usage.subscribers
-          ? `${usage.subscribers} × ${n(perIdle)}: each polls every ${l.idle_pull_interval_ms / 1000} s`
-          : `each idle subscriber polls every ${l.idle_pull_interval_ms / 1000} s ≈ ${n(perIdle)}/day`),
+      this.#tile("Cost per message", n(perMessage), "ops", null, 0,
+        `1 write + ${subscribers} ${subscribers === 1 ? "pull" : "pulls"} + 1 ack · idle subscribers cost 0`),
       this.#tile("Stream budget", n(l.subrequests_per_stream), "subrequests", null, 0,
-        `pulls + acks per stream; an idle stream reconnects every ≈ ${reconnectS} s`),
+        `idle streams stay open; a busy one reconnects after ≈ ${batches} batches`),
       this.#tile("Message size", `${Math.round(l.max_message_bytes / 1000)} KB`, "per message", null, 0,
         `request body ≤ ${n(l.max_body_bytes)} B · unread kept ${l.message_retention_hours} h`),
       this.#tile("Channel name", n(l.max_channel_name_length), "chars", null, 0,
@@ -60,7 +61,8 @@ export class LimitsView {
       d.el("div", { class: "specs", "aria-label": "Delivery settings" },
         this.#spec("batch", `${l.pull_batch_size} msgs`),
         this.#spec("visibility", `${l.visibility_timeout_ms / 1000} s`),
-        this.#spec("idle pull", `${l.idle_pull_interval_ms / 1000} s`),
+        this.#spec("wake", "Notifier ring"),
+        this.#spec("heartbeat", `${l.heartbeat_interval_ms / 1000} s`),
         this.#spec("schema", `draft ${l.schema_draft}`),
         this.#spec("delivery", "one subscriber / msg")),
     );

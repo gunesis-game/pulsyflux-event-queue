@@ -4,7 +4,7 @@ export interface ServiceLimits {
   readonly max_queues: number;
   /** Queue operations included per day (Workers Free: 10,000). */
   readonly queue_operations_per_day: number;
-  /** Pulls + acks one SSE stream may make before it reconnects. */
+  /** Pulls, acks and Notifier calls one SSE stream may make before it reconnects. */
   readonly subrequests_per_stream: number;
   /** Largest request body the Worker accepts. */
   readonly max_body_bytes: number;
@@ -18,8 +18,8 @@ export interface ServiceLimits {
   readonly message_retention_hours: number;
   /** JSON Schema draft that schemas are validated with. */
   readonly schema_draft: string;
-  /** Wait between pulls while a channel's queue is empty. */
-  readonly idle_pull_interval_ms: number;
+  /** How often an idle stream writes a `: ping` comment; costs no Queue operation. */
+  readonly heartbeat_interval_ms: number;
   /** Messages per pull. */
   readonly pull_batch_size: number;
   /** How long a pulled, unacknowledged message stays hidden. */

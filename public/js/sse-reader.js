@@ -1,6 +1,6 @@
 /**
  * Reads a Server-Sent Events stream with fetch instead of EventSource, so comments
- * (the service's `: connected` and `: ping`) are visible too. Reconnects when a
+ * (the service's `: connected`, `: ping` and `: empty`) are visible too. Reconnects when a
  * stream ends, as EventSource does, until stopped.
  *
  * Events (CustomEvent detail):

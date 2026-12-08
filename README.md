@@ -6,7 +6,9 @@ A small publish/subscribe service on Cloudflare Workers, built on
 send data that is validated against that schema, and subscribers receive it as a
 [Server-Sent Events](https://developer.mozilla.org/docs/Web/API/Server-sent_events) stream.
 
-Nothing is stored except queue messages: no Durable Objects, D1 or KV, and no build step.
+Nothing is stored except queue messages: no D1, KV or Durable Object storage, and no build
+step. Nothing polls: one small Durable Object per channel, the **Notifier**, acts as a
+doorbell that wakes subscribers when something is published.
 A dashboard at [`/`](https://messagebus.gunesis.net/) shows the limits and quotas, builds
 schemas for new channels, and simulates publishers and subscribers.
 
@@ -17,9 +19,19 @@ POST /channels {name, schema}  ──▶ create queue "ch-<channel_id>" + HTTP p
                                    ◀── 201 {channel_id: "<name>-<schema hash>"}
 
 POST /publish {channel_id, data} ──▶ validate data against the schema ──▶ send to the channel's queue
+                                   ──▶ ring the channel's Notifier ──▶ calls every listening subscriber
 
-GET /subscribe?channel_id=…      ◀── SSE stream ◀── pull + ack from the channel's queue
+GET /subscribe?channel_id=…      ──▶ leave a callback with the channel's Notifier, then wait
+                                   ◀── SSE stream ◀── on each ring: pull + ack from the channel's queue
 ```
+
+- **The Notifier is a doorbell, not storage.** One Durable Object per channel, named by
+  its `channel_id`. Each Worker run holding an SSE stream passes it a callback over RPC
+  (`thisIsWhereIAm`) and removes it when the stream ends (`iAmGone`). A publish calls
+  `notify()`, which calls every callback; each subscriber then pulls once. Messages stay
+  in the queue; the Notifier keeps only the callbacks, in memory. A callback that fails
+  (its subscriber died without saying goodbye) is dropped. When nobody listens it holds
+  nothing, and Cloudflare may hibernate or evict it.
 
 - **channel_id** is `<name>-<schema hash>`: the channel name plus the first 32 hex
   characters of SHA-256 over the schema with its object keys sorted. The channel's queue
@@ -76,7 +88,7 @@ How many queues the account holds, and the limits this deploy runs under.
     "max_queues": 10000, "queue_operations_per_day": 10000, "subrequests_per_stream": 45,
     "max_body_bytes": 120000, "max_message_bytes": 128000, "max_channel_name_length": 25,
     "max_queue_name_length": 63, "message_retention_hours": 24, "schema_draft": "2020-12",
-    "idle_pull_interval_ms": 2000, "pull_batch_size": 10, "visibility_timeout_ms": 30000
+    "heartbeat_interval_ms": 30000, "pull_batch_size": 10, "visibility_timeout_ms": 30000
   }
 }
 ```
@@ -115,6 +127,10 @@ async function publish(channelId, schema, data) {
 An SSE stream of the channel's events. Each event's `data` is the JSON message
 `{"id", "channel_id", "time", "data"}`, and its SSE `id` is the event id.
 
+Comments on the stream: `: connected`; `: ping` every 30 seconds while idle (a
+heartbeat, no Queue operation); `: empty` when a ring's pull found nothing because
+another subscriber took the message.
+
 ```js
 const events = new EventSource(`${base}/subscribe?channel_id=${channelId}`);
 events.onmessage = (e) => console.log(JSON.parse(e.data));
@@ -127,7 +143,7 @@ served from `public/` as Workers assets, before the Worker runs, and uses only t
 above.
 
 - **Limits and quotas.** Queues in the account against `MAX_QUEUES`; Queue operations
-  today against the daily quota; what the subscribers you're running would cost per day;
+  today against the daily quota; what one message costs with the subscribers you're running;
   the stream budget, message size and name limits; and the delivery settings.
   The operations figure is an **estimate of what this browser caused** (a publish is 1
   write, a delivered event a read and a delete, an empty pull a read). The account's
@@ -147,9 +163,10 @@ above.
   of each channel it creates, so it can answer a `428`. For a channel created elsewhere,
   paste its schema once; it is checked against the channel's hash.
 
-Running subscribers costs Queue operations even when nothing is published: each one
-pulls every 2 seconds, about 43,200 operations a day. Stop them when you're done;
-closing the page stops them too.
+Idle subscribers cost no Queue operations: they wait for the Notifier. Each publish
+wakes every subscriber and each pulls once, so a message costs 1 write, 1 pull per
+subscriber and 1 ack. The dashboard loads the limits when it opens and after you create
+a channel; it doesn't poll.
 
 ## Behaviour and limits
 
@@ -157,12 +174,23 @@ closing the page stops them too.
   is a work queue, not a broadcast.
 - **Nothing is lost when a client drops.** A pulled message is acknowledged only after it
   was written to the stream; otherwise it returns to the queue after 30 seconds.
-- **Streams end periodically and reconnect.** Every pull and ack is a subrequest
-  (Workers Free: 50 per request). After `MAX_SUBREQUESTS` the stream closes and
-  `EventSource` reconnects within a second. On Workers Paid (10,000 per request), raise it.
+- **Busy streams end periodically and reconnect.** Every pull, ack and Notifier call is a
+  subrequest (Workers Free: 50 per request). A stream uses 3 for its queue lookup and
+  for joining and leaving the Notifier, then 2 per delivered batch. After
+  `MAX_SUBREQUESTS` it closes and `EventSource` reconnects within a second. An idle
+  stream uses none and stays open. On Workers Paid (10,000 per request), raise it.
 - **Queue operations** (Workers Free: 10,000/day; Paid: 1M/month included): each message
-  costs a write, a read and a delete. **A pull costs a read even when the queue is empty**,
-  and an idle subscriber pulls every 2 seconds, which is about 43,000 operations a day.
+  costs a write, a read and a delete. Every subscriber is woken and pulls, and **a pull
+  costs a read even when it finds nothing**, so with N subscribers a message costs about
+  N + 2 operations. Waiting costs nothing.
+- **Durable Object requests** (Workers Free: 100,000/day): one per publish (the ring) and
+  two per stream (join and leave). The Notifier is billed for duration only while it
+  can't hibernate. Whether holding callbacks keeps it awake isn't documented; if it
+  does, each channel with a listener uses up to ≈ 11,000 of the 13,000 GB-s free per
+  day. Over a free limit, Durable Object calls fail rather than bill.
+- **A missed ring delays delivery until the next one.** A message whose subscriber
+  dropped before acking returns to the queue after 30 seconds and is delivered on the
+  next publish or when a subscriber (re)connects, not on its own.
 - **Queue count:** channel creation refuses at `MAX_QUEUES` (default 10,000, the
   per-account limit, shared with any other queues in the account).
 - **Free-plan retention:** unread messages expire after 24 hours.
@@ -189,11 +217,15 @@ every dependency injected through constructors. The coding rules are in
 | `limits-handler.ts` | `LimitsHandler` | `GET /limits`: queue usage and the deploy's limits |
 | `service-limits.ts` | `ServiceLimits` (interface) | The limits `GET /limits` reports |
 | `create-channel-handler.ts` | `CreateChannelHandler` | `POST /channels`: checks name, schema and queue limit; creates the queue and pull consumer |
-| `publish-handler.ts` | `PublishHandler` | `POST /publish`: ensures the schema (428 flow), validates `data`, sends the event |
+| `publish-handler.ts` | `PublishHandler` | `POST /publish`: ensures the schema (428 flow), validates `data`, sends the event, rings the Notifier |
 | `subscribe-handler.ts` | `SubscribeHandler` | `GET /subscribe`: finds the channel's queue and starts a `Subscription` |
 | `subscription-factory.ts` | `SubscriptionFactory` | Creates a `Subscription` and its `SseStream` per subscriber |
-| `subscription.ts` | `Subscription` | The pull → write → ack loop behind one SSE stream, within the subrequest budget |
-| `subscription-settings.ts` | `SubscriptionSettings` (interface) | Batch size, visibility timeout, idle wait, reconnect delay, subrequest budget |
+| `subscription.ts` | `Subscription` | Behind one SSE stream: listens to the Notifier, and on each ring pulls → writes → acks, within the subrequest budget |
+| `subscription-settings.ts` | `SubscriptionSettings` (interface) | Batch size, visibility timeout, heartbeat, reconnect delay, subrequest budget |
+| `doorbell.ts` | `Doorbell` | Wakes a waiting `Subscription`; keeps a ring that comes while it's busy |
+| `notifier.ts` | `Notifier` (Durable Object, re-exported by `index.ts`) | A channel's doorbell: holds subscriber callbacks in memory and calls them on publish |
+| `listener-list.ts` | `ListenerList` | The Notifier's callbacks by listener id; drops ones that fail |
+| `channel-notifier.ts` | `ChannelNotifier` | Reaches a channel's Notifier: listen, leave, ring |
 | `sse-stream.ts` | `SseStream` | SSE response body: events, comments, retry hint |
 | `channel-id.ts` | `ChannelId` | A channel's name and schema hash; formats `<name>-<hash>` and its queue name |
 | `channel-id-parser.ts` | `ChannelIdParser` | Creates and parses channel ids, recognises channel queues, checks names |
@@ -205,7 +237,7 @@ every dependency injected through constructors. The coding rules are in
 | `queue-api-error.ts` | `QueueApiError` | A failed Queues API call, with its HTTP status |
 | `queue-info.ts` | `QueueInfo` (interface) | A queue as the API lists it |
 | `pulled-message.ts` | `PulledMessage` (interface) | A pulled message and its lease id |
-| `env.ts` | `Env` (interface) | The Worker's vars and secrets |
+| `env.ts` | `Env` (interface) | The Worker's `NOTIFIER` binding, vars and secrets |
 
 ### Dashboard (`public/`)
 
@@ -243,7 +275,8 @@ dependencies through constructors. `index.html` and `css/dashboard.css` are the 
 Tests live in `test/`: `unit/` (one test class per class in `src/`, and the
 dashboard's logic classes in `unit/dashboard/`), `e2e/` (the
 channel lifecycle against real queues) and `support/` (`TestSuite`, `FakeQueueClient`,
-`Fixtures`).
+`FakeChannelNotifier`, `FakeNotifierNamespace`, `Fixtures`). `Notifier` itself runs only in
+workerd, so its logic lives in `ListenerList`, which is unit tested.
 
 Other files: `AGENTS.md` (rules for changing this repository), `CLAUDE.md` (points
 Claude to AGENTS.md), `wrangler.jsonc` (Worker config and limits) and
@@ -256,7 +289,8 @@ Claude to AGENTS.md), `wrangler.jsonc` (Worker config and limits) and
 | `ACCOUNT_ID` | var | workflow (`--var`) | Account for Queues API calls |
 | `QUEUES_API_TOKEN` | secret | workflow | Queues Read + Write: create queues and consumers, send, pull, ack |
 | `MAX_QUEUES` | var | `wrangler.jsonc` | Queue count at which channel creation stops |
-| `MAX_SUBREQUESTS` | var | `wrangler.jsonc` | Pulls + acks per stream before it reconnects |
+| `NOTIFIER` | Durable Object binding | `wrangler.jsonc` | One `Notifier` per channel (SQLite-backed class, migration `v1`) |
+| `MAX_SUBREQUESTS` | var | `wrangler.jsonc` | Pulls, acks and Notifier calls per stream before it reconnects |
 | `QUEUE_OPERATIONS_PER_DAY` | var | `wrangler.jsonc` | Daily Queue operation quota, shown by `GET /limits` and the dashboard |
 
 ## Deployment

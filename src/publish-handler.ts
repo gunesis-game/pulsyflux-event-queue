@@ -1,6 +1,7 @@
 import type { ChannelDirectory } from "./channel-directory.ts";
 import type { ChannelId } from "./channel-id.ts";
 import type { ChannelIdParser } from "./channel-id-parser.ts";
+import type { ChannelNotifier } from "./channel-notifier.ts";
 import type { JsonBodyReader } from "./json-body-reader.ts";
 import type { QueueClient } from "./queue-client.ts";
 import type { SchemaHasher } from "./schema-hasher.ts";
@@ -9,7 +10,8 @@ import type { SchemaRegistry } from "./schema-registry.ts";
 /**
  * POST /publish  { "channel_id": "...", "data": ... }
  *
- * Validates `data` against the channel's schema and sends it to the channel's queue.
+ * Validates `data` against the channel's schema, sends it to the channel's queue and
+ * rings the channel's Notifier, which wakes the subscribers so they pull it.
  * If this Worker copy doesn't hold the schema it answers 428: send the request again
  * with "schema" added. The schema must hash to the value in channel_id.
  */
@@ -20,6 +22,7 @@ export class PublishHandler {
   readonly #hasher: SchemaHasher;
   readonly #parser: ChannelIdParser;
   readonly #reader: JsonBodyReader;
+  readonly #notifier: ChannelNotifier;
 
   constructor(
     client: QueueClient,
@@ -28,6 +31,7 @@ export class PublishHandler {
     hasher: SchemaHasher,
     parser: ChannelIdParser,
     reader: JsonBodyReader,
+    notifier: ChannelNotifier,
   ) {
     this.#client = client;
     this.#directory = directory;
@@ -35,6 +39,7 @@ export class PublishHandler {
     this.#hasher = hasher;
     this.#parser = parser;
     this.#reader = reader;
+    this.#notifier = notifier;
   }
 
   async handle(req: Request): Promise<Response> {
@@ -63,6 +68,8 @@ export class PublishHandler {
       data: body.data,
     };
     await this.#client.sendMessage(queueId, JSON.stringify(event));
+    // The message is queued either way; a failed ring only delays it to the next one.
+    await this.#notifier.ring(channelId.toString()).catch((err) => console.error("notify failed", err));
     return Response.json({ queued: true, id: event.id }, { status: 202 });
   }
 

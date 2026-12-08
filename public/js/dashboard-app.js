@@ -41,8 +41,9 @@ export class DashboardApp {
     this.#meter.addEventListener("change", () => this.#queueRender());
     this.#window.addEventListener("pagehide", () => this.#stopAll());
     this.#window.addEventListener("hashchange", () => this.#selectFromHash());
-    this.#window.setInterval(() => this.#loadLimits(), 30_000);
-    this.#window.setInterval(() => this.#queueRender(), 5_000); // keeps the pace figure current
+    // No network polling: limits reload only when a channel is created. This timer
+    // only redraws the local pace figure as the last minute rolls on.
+    this.#window.setInterval(() => this.#queueRender(), 5_000);
 
     v.subscribers.render([], false);
     await Promise.all([this.#loadLimits(), this.#loadChannels()]);

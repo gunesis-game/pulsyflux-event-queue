@@ -1,6 +1,7 @@
 import type { AppConfig } from "./app-config.ts";
 import { ChannelDirectory } from "./channel-directory.ts";
 import { ChannelIdParser } from "./channel-id-parser.ts";
+import { ChannelNotifier } from "./channel-notifier.ts";
 import { CreateChannelHandler } from "./create-channel-handler.ts";
 import type { Env } from "./env.ts";
 import { JsonBodyReader } from "./json-body-reader.ts";
@@ -41,7 +42,8 @@ export class Container {
     const c = this.#config;
     const limits = this.limits(env);
     const client = new QueueClient(c.queuesApiBase, env.ACCOUNT_ID, env.QUEUES_API_TOKEN, c.queuesPerPage);
-    const subscriptions = new SubscriptionFactory(client, {
+    const notifier = new ChannelNotifier(env.NOTIFIER);
+    const subscriptions = new SubscriptionFactory(client, notifier, {
       ...c.subscription,
       maxSubrequests: limits.subrequests_per_stream,
     });
@@ -51,7 +53,7 @@ export class Container {
       ),
       new ListChannelsHandler(client, this.#directory, this.#parser),
       new LimitsHandler(client, this.#parser, limits),
-      new PublishHandler(client, this.#directory, this.#registry, this.#hasher, this.#parser, this.#reader),
+      new PublishHandler(client, this.#directory, this.#registry, this.#hasher, this.#parser, this.#reader, notifier),
       new SubscribeHandler(client, this.#directory, this.#parser, subscriptions),
       c.cors,
     );
@@ -70,7 +72,7 @@ export class Container {
       max_queue_name_length: c.maxQueueNameLength,
       message_retention_hours: c.messageRetentionHours,
       schema_draft: c.schemaDraft,
-      idle_pull_interval_ms: c.subscription.idleWaitMs,
+      heartbeat_interval_ms: c.subscription.heartbeatMs,
       pull_batch_size: c.subscription.batchSize,
       visibility_timeout_ms: c.subscription.visibilityTimeoutMs,
     };
