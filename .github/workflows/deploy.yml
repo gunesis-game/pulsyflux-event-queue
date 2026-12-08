@@ -20,7 +20,8 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      # This repository uses SHA-256 object ids; checkout supports them from v6.0.3.
+      - uses: actions/checkout@v7
 
       - uses: pnpm/action-setup@v4
 
