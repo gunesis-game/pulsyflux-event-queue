@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>messagebus · dashboard</title>
+  <meta name="description" content="Create channels, publish messages and watch subscribers receive them, within Cloudflare's limits.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23efefef'/%3E%3Cpath d='M7 16h18' stroke='%23181a20' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%23efefef' stroke='%23181a20' stroke-width='3'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/css/dashboard.css">
+  <script type="module" src="/js/main.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/" aria-label="messagebus dashboard">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="9" />
+        <path d="M7 16h18" />
+        <circle cx="16" cy="16" r="5" />
+      </svg>
+      <span class="brand-name">message<b>bus</b></span>
+    </a>
+    <p class="tagline">Publish/subscribe on Cloudflare Queues: one queue per channel, one schema per queue.</p>
+    <nav class="top-links" aria-label="API">
+      <code>POST /channels</code><code>POST /publish</code><code>GET /subscribe</code>
+    </nav>
+  </header>
+
+  <main>
+    <section id="limits" class="limits" aria-label="Limits and quotas">
+      <div class="tile skeleton"></div><div class="tile skeleton"></div><div class="tile skeleton"></div>
+    </section>
+
+    <div class="grid">
+      <aside id="channels" class="panel channels" aria-label="Channels"></aside>
+
+      <div class="stack">
+        <section class="panel map-panel" aria-label="Live map">
+          <div class="panel-head">
+            <h2>Live map</h2>
+            <div class="legend" aria-hidden="true">
+              <span><i class="dot-key dot-key-pending"></i>waiting in queue</span>
+              <span><i class="dot-key dot-key-sub"></i>delivered, in the subscriber's colour</span>
+            </div>
+          </div>
+          <svg id="map" class="map" role="img" aria-label="Messages flowing from the publisher through the queue to subscribers"></svg>
+        </section>
+        <section id="publisher" class="panel" aria-label="Publish"></section>
+      </div>
+
+      <div class="stack">
+        <section id="subscribers" class="panel" aria-label="Subscribers"></section>
+        <section id="log" class="panel log-panel" aria-label="Received events"></section>
+      </div>
+    </div>
+  </main>
+
+  <dialog id="maker" class="dialog" aria-label="New channel"></dialog>
+  <div id="toasts" class="toasts"></div>
+</body>
+</html>

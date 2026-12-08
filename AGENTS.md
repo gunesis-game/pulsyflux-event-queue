@@ -23,6 +23,12 @@ does, its API, limits, configuration and deployment, read [README.md](README.md)
   `preview_urls` false and the Custom Domain route; never re-enable a public
   `*.workers.dev` URL. Hosting settings live in `wrangler.jsonc` so the deploy workflow
   applies them; don't change them by hand in the dashboard.
+- **The dashboard is Workers assets.** `public/` is served at `/` by the `assets` setting in
+  `wrangler.jsonc`, before the Worker runs; asset requests are free and are not Worker
+  requests. Assets are code, never data. The dashboard keeps its own state only in the
+  visitor's browser (`localStorage`: schemas of channels, today's operation estimate).
+  Every API path (`/channels`, `/limits`, `/publish`, `/subscribe`) must stay
+  outside `public/`, or the asset would shadow the Worker.
 - **Respect Cloudflare limits** (README.md, "Behaviour and limits"): 10,000 queues per
   account (`MAX_QUEUES`), 50 subrequests per request on Workers Free (`MAX_SUBREQUESTS`),
   10,000 Queue operations per day on Workers Free (an empty pull still costs one),
@@ -54,6 +60,24 @@ does, its API, limits, configuration and deployment, read [README.md](README.md)
   erasable syntax: `import type` for types, explicit `.ts` import extensions, no `enum`,
   no `namespace`, no constructor parameter properties.
 
+## Dashboard rules
+
+- **Plain JavaScript ES modules in `public/js/`, no build step and no dependencies.**
+  Browsers can't strip types, so the dashboard is `.js` with JSDoc types. No frameworks,
+  CDNs, web fonts or other outside requests.
+- **The same class rules as `src/`:** one exported class per file (kebab-case name), no
+  free functions, no `static`, `#private` fields, collaborators through constructors.
+- **One composition root:** `DashboardContainer` (`public/js/dashboard-container.js`)
+  builds every object. `public/js/main.js` is the only file that exports nothing; its
+  one statement is `new DashboardContainer(window).app().start()`.
+- **Text goes into the page as text.** Build nodes with `Dom`; never assign
+  `innerHTML`, since channel names and message data come from anyone.
+- **Stay honest about cost.** Anything that pulls, publishes or subscribes costs Queue
+  operations; the dashboard shows the estimate and never polls on its own beyond the
+  limits refresh (`GET /limits` lists queues: a REST call, not a Queue operation).
+- **Match the Worker.** `public/js/schema-hasher.js` must hash exactly like
+  `src/schema-hasher.ts`; a unit test compares them.
+
 ## Testing rules
 
 - **Tests use `node:test` and `node:assert/strict`**, run directly by Node (no compiler,
@@ -63,7 +87,9 @@ does, its API, limits, configuration and deployment, read [README.md](README.md)
   file's only module-level statement is `new XTest().register()`. Helpers are `#private`
   methods; doubles are classes in `test/support/` (e.g. `FakeQueueClient`, `Fixtures`).
 - **Unit tests** (`test/unit/`, `pnpm test`) cover every class in `src/` with fakes: no
-  network, no Cloudflare. Add or update them with every change to `src/`.
+  network, no Cloudflare. Add or update them with every change to `src/`. The
+  dashboard's logic classes (schema builder, samples, hasher, API client, SSE reader,
+  operation meter) are tested in `test/unit/dashboard/`; its views are checked by hand.
 - **E2E integration tests** (`test/e2e/`, `pnpm test:e2e`) run against a Worker started
   with `wrangler dev` and the real Cloudflare Queues API. They create throwaway channels
   named `e2e-<run id>` and must delete every queue they create, even when a test fails.
@@ -90,6 +116,10 @@ does, its API, limits, configuration and deployment, read [README.md](README.md)
   - Run `pnpm wrangler dev --var ACCOUNT_ID:test --var QUEUES_API_TOKEN:invalid` and
     exercise the endpoints you touched; calls that reach the real Queues API return 500
     with those fake values, everything before them should behave.
-  - Check the rules above: `grep -n static src/*.ts` finds nothing, and every file in
-    `src/` exports exactly one class or interface.
+  - If you touched `public/`, open `/` in that `wrangler dev` and use what you changed.
+    With the fake values the limits strip and channel list show their error states;
+    to see everything work, pass a real account and Queues token.
+  - Check the rules above: `grep -n static src/*.ts public/js/*.js` finds nothing, and
+    every file in `src/` and `public/js/` (but `main.js`) exports exactly one class or
+    interface.
 - Keep README.md in step with behaviour, limits and the code table.

@@ -12,6 +12,9 @@ const container = new Container({
   maxChannelNameLength: 25, // "ch-" + 25 + "-" + 32 = 61 ≤ 63
   schemaDraft: "2020-12",
   maxBodyBytes: 120_000,
+  maxMessageBytes: 128_000,
+  maxQueueNameLength: 63,
+  messageRetentionHours: 24,
   cors: {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",

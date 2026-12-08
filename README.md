@@ -7,6 +7,8 @@ send data that is validated against that schema, and subscribers receive it as a
 [Server-Sent Events](https://developer.mozilla.org/docs/Web/API/Server-sent_events) stream.
 
 Nothing is stored except queue messages: no Durable Objects, D1 or KV, and no build step.
+A dashboard at [`/`](https://messagebus.gunesis.net/) shows the limits and quotas, builds
+schemas for new channels, and simulates publishers and subscribers.
 
 ## How it works
 
@@ -54,6 +56,34 @@ The service is served only at **`https://messagebus.gunesis.net`** (in the examp
 | `422` | Invalid name (1–25 chars of `a-z`, `0-9`, `-`; no leading/trailing `-`) or unusable schema |
 | `507` | The account holds `MAX_QUEUES` queues; no more channels can be created |
 
+### `GET /channels`
+
+Every channel in the account, read from its queue names. Schemas are not included: the
+Worker keeps them in memory only.
+
+```json
+{ "channels": [{ "channel_id": "orders-3f2a…", "name": "orders", "schema_hash": "3f2a…" }] }
+```
+
+### `GET /limits`
+
+How many queues the account holds, and the limits this deploy runs under.
+
+```json
+{
+  "queues": { "used": 3, "channels": 2, "max": 10000 },
+  "limits": {
+    "max_queues": 10000, "queue_operations_per_day": 10000, "subrequests_per_stream": 45,
+    "max_body_bytes": 120000, "max_message_bytes": 128000, "max_channel_name_length": 25,
+    "max_queue_name_length": 63, "message_retention_hours": 24, "schema_draft": "2020-12",
+    "idle_pull_interval_ms": 2000, "pull_batch_size": 10, "visibility_timeout_ms": 30000
+  }
+}
+```
+
+Both list the account's queues through the REST API (one call per 500 queues). That is
+not a Queue operation, so it doesn't count against the daily quota.
+
 ### `POST /publish`
 
 ```json
@@ -90,6 +120,37 @@ const events = new EventSource(`${base}/subscribe?channel_id=${channelId}`);
 events.onmessage = (e) => console.log(JSON.parse(e.data));
 ```
 
+## Dashboard
+
+Open [`https://messagebus.gunesis.net/`](https://messagebus.gunesis.net/). The page is
+served from `public/` as Workers assets, before the Worker runs, and uses only the API
+above.
+
+- **Limits and quotas.** Queues in the account against `MAX_QUEUES`; Queue operations
+  today against the daily quota; what the subscribers you're running would cost per day;
+  the stream budget, message size and name limits; and the delivery settings.
+  The operations figure is an **estimate of what this browser caused** (a publish is 1
+  write, a delivered event a read and a delete, an empty pull a read). The account's
+  real total is in the Cloudflare dashboard.
+- **Channels.** Lists every channel. **+ New** opens the schema maker: start from a
+  template, add fields (text, number, integer, yes/no, one-of, list, object, nested
+  as deep as needed), mark them required or optional, and set lengths, ranges, formats,
+  patterns and allowed values. The JSON Schema, example data and the resulting
+  `channel_id` update as you type; **Edit as JSON** takes any draft 2020-12 schema.
+- **Publish.** Valid and invalid example data made from the schema, a request size gauge
+  against the 120,000-byte limit, and bursts of random messages. The result shows the
+  service's answer, including the validation errors of a `422`.
+- **Subscribers.** Up to 8 simulated subscribers on the selected channel, each its own
+  SSE stream with its subrequest budget and reconnects. The live map shows each message
+  entering the queue and leaving on the line of the one subscriber that got it.
+- **Schemas stay in your browser.** The dashboard remembers in `localStorage` the schema
+  of each channel it creates, so it can answer a `428`. For a channel created elsewhere,
+  paste its schema once; it is checked against the channel's hash.
+
+Running subscribers costs Queue operations even when nothing is published: each one
+pulls every 2 seconds, about 43,200 operations a day. Stop them when you're done;
+closing the page stops them too.
+
 ## Behaviour and limits
 
 - **Each message goes to one subscriber of the channel**: whoever pulls it first. A queue
@@ -122,8 +183,11 @@ every dependency injected through constructors. The coding rules are in
 |---|---|---|
 | `index.ts` | `PulsyfluxWorker` (default export) | Worker entry; holds the `Container` and all settings (`AppConfig`) |
 | `container.ts` | `Container` | Composition root: builds the object graph; keeps per-copy state (`SchemaRegistry`, `ChannelDirectory`) |
-| `app-config.ts` | `AppConfig` (interface) | Fixed settings: API base, queue prefix, hash and name lengths, body limit, CORS, subscription tuning |
+| `app-config.ts` | `AppConfig` (interface) | Fixed settings: API base, queue prefix, hash, name and size limits, CORS, subscription tuning |
 | `router.ts` | `Router` | Routes to the handlers; CORS; unexpected errors → 500 |
+| `list-channels-handler.ts` | `ListChannelsHandler` | `GET /channels`: the account's channels, from queue names |
+| `limits-handler.ts` | `LimitsHandler` | `GET /limits`: queue usage and the deploy's limits |
+| `service-limits.ts` | `ServiceLimits` (interface) | The limits `GET /limits` reports |
 | `create-channel-handler.ts` | `CreateChannelHandler` | `POST /channels`: checks name, schema and queue limit; creates the queue and pull consumer |
 | `publish-handler.ts` | `PublishHandler` | `POST /publish`: ensures the schema (428 flow), validates `data`, sends the event |
 | `subscribe-handler.ts` | `SubscribeHandler` | `GET /subscribe`: finds the channel's queue and starts a `Subscription` |
@@ -143,7 +207,41 @@ every dependency injected through constructors. The coding rules are in
 | `pulled-message.ts` | `PulledMessage` (interface) | A pulled message and its lease id |
 | `env.ts` | `Env` (interface) | The Worker's vars and secrets |
 
-Tests live in `test/`: `unit/` (one test class per class in `src/`), `e2e/` (the
+### Dashboard (`public/`)
+
+Plain JavaScript ES modules with the same rules: one class per file, no `static`,
+dependencies through constructors. `index.html` and `css/dashboard.css` are the page;
+`js/main.js` starts it.
+
+| File (`public/js/`) | Class | Purpose |
+|---|---|---|
+| `dashboard-container.js` | `DashboardContainer` | Composition root: builds every object |
+| `dashboard-app.js` | `DashboardApp` | Selected channel, subscribers and limits; connects the views |
+| `api-client.js` | `ApiClient` | The service's API; resends a publish with the schema after `428` |
+| `sse-reader.js` | `SseReader` | SSE over `fetch` (sees comments too); reconnects |
+| `simulated-subscriber.js` | `SimulatedSubscriber` | One subscriber: state, events received, subrequest budget |
+| `subscriber-factory.js` | `SubscriberFactory` | Creates a subscriber and its `SseReader` |
+| `ops-meter.js` | `OpsMeter` | Estimates this browser's Queue operations, per UTC day and current pace |
+| `schema-store.js` | `SchemaStore` | Channel schemas in `localStorage` |
+| `schema-hasher.js` | `SchemaHasher` | The Worker's schema hash, in the browser |
+| `schema-field.js` | `SchemaField` | A schema maker field; writes its JSON Schema |
+| `schema-field-factory.js` | `SchemaFieldFactory` | Creates and retypes fields |
+| `schema-importer.js` | `SchemaImporter` | JSON Schema → fields, for templates and hand-edited schemas |
+| `schema-templates.js` | `SchemaTemplates` | Order, chat message, sensor reading, blank |
+| `sample-generator.js` | `SampleGenerator` | Valid and invalid example data from a schema |
+| `schema-maker-view.js` | `SchemaMakerView` | The "New channel" dialog |
+| `limits-view.js` | `LimitsView` | Limits and quotas strip |
+| `channels-view.js` | `ChannelsView` | Channel list |
+| `publisher-view.js` | `PublisherView` | Publish panel: editor, samples, size gauge, bursts |
+| `subscribers-view.js` | `SubscribersView` | Subscriber lanes |
+| `bus-map-view.js` | `BusMapView` | Live map of messages through the queue |
+| `event-log-view.js` | `EventLogView` | Received events |
+| `json-highlighter.js` | `JsonHighlighter` | Coloured JSON as text nodes |
+| `toaster.js` | `Toaster` | Short notices |
+| `dom.js` | `Dom` | Builds DOM and SVG nodes; text only as text |
+
+Tests live in `test/`: `unit/` (one test class per class in `src/`, and the
+dashboard's logic classes in `unit/dashboard/`), `e2e/` (the
 channel lifecycle against real queues) and `support/` (`TestSuite`, `FakeQueueClient`,
 `Fixtures`).
 
@@ -159,6 +257,7 @@ Claude to AGENTS.md), `wrangler.jsonc` (Worker config and limits) and
 | `QUEUES_API_TOKEN` | secret | workflow | Queues Read + Write: create queues and consumers, send, pull, ack |
 | `MAX_QUEUES` | var | `wrangler.jsonc` | Queue count at which channel creation stops |
 | `MAX_SUBREQUESTS` | var | `wrangler.jsonc` | Pulls + acks per stream before it reconnects |
+| `QUEUE_OPERATIONS_PER_DAY` | var | `wrangler.jsonc` | Daily Queue operation quota, shown by `GET /limits` and the dashboard |
 
 ## Deployment
 
@@ -199,8 +298,8 @@ pnpm install
 pnpm dev
 ```
 
-Validation runs locally, but channels, publishing and subscribing call the real Queues
-API. To use them against your account, pass the account and a token:
+Then open `http://localhost:8787/` for the dashboard. Validation runs locally, but
+channels, publishing and subscribing call the real Queues API. To use them against your account, pass the account and a token:
 
 ```sh
 pnpm wrangler dev --var ACCOUNT_ID:<account id> --var QUEUES_API_TOKEN:<token>

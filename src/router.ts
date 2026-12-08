@@ -1,21 +1,32 @@
 import type { CreateChannelHandler } from "./create-channel-handler.ts";
+import type { LimitsHandler } from "./limits-handler.ts";
+import type { ListChannelsHandler } from "./list-channels-handler.ts";
 import type { PublishHandler } from "./publish-handler.ts";
 import type { SubscribeHandler } from "./subscribe-handler.ts";
 
-/** Sends each request to its handler; adds CORS and turns unexpected errors into 500s. */
+/**
+ * Sends each API request to its handler; adds CORS and turns unexpected errors into
+ * 500s. The dashboard (`public/`) is served as Workers assets before the Worker runs.
+ */
 export class Router {
   readonly #createChannel: CreateChannelHandler;
+  readonly #listChannels: ListChannelsHandler;
+  readonly #limits: LimitsHandler;
   readonly #publish: PublishHandler;
   readonly #subscribe: SubscribeHandler;
   readonly #cors: Record<string, string>;
 
   constructor(
     createChannel: CreateChannelHandler,
+    listChannels: ListChannelsHandler,
+    limits: LimitsHandler,
     publish: PublishHandler,
     subscribe: SubscribeHandler,
     cors: Record<string, string>,
   ) {
     this.#createChannel = createChannel;
+    this.#listChannels = listChannels;
+    this.#limits = limits;
     this.#publish = publish;
     this.#subscribe = subscribe;
     this.#cors = cors;
@@ -41,6 +52,10 @@ export class Router {
     switch (route) {
       case "POST /channels":
         return this.#createChannel.handle(req);
+      case "GET /channels":
+        return this.#listChannels.handle();
+      case "GET /limits":
+        return this.#limits.handle();
       case "POST /publish":
         return this.#publish.handle(req);
       case "GET /subscribe":

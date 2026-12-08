@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import type { CreateChannelHandler } from "../../src/create-channel-handler.ts";
+import type { LimitsHandler } from "../../src/limits-handler.ts";
+import type { ListChannelsHandler } from "../../src/list-channels-handler.ts";
 import type { PublishHandler } from "../../src/publish-handler.ts";
 import { Router } from "../../src/router.ts";
 import type { SubscribeHandler } from "../../src/subscribe-handler.ts";
@@ -28,6 +30,8 @@ class RouterTest extends TestSuite {
   #router(fail = false): Router {
     return new Router(
       new StubHandler(201, fail) as unknown as CreateChannelHandler,
+      new StubHandler(203) as unknown as ListChannelsHandler,
+      new StubHandler(206) as unknown as LimitsHandler,
       new StubHandler(202) as unknown as PublishHandler,
       new StubHandler(200) as unknown as SubscribeHandler,
       this.#cors,
@@ -37,6 +41,8 @@ class RouterTest extends TestSuite {
   async routesToEachHandler(): Promise<void> {
     const router = this.#router();
     assert.equal((await router.handle(new Request("http://t/channels", { method: "POST" }), this.#ctx)).status, 201);
+    assert.equal((await router.handle(new Request("http://t/channels"), this.#ctx)).status, 203);
+    assert.equal((await router.handle(new Request("http://t/limits"), this.#ctx)).status, 206);
     assert.equal((await router.handle(new Request("http://t/publish", { method: "POST" }), this.#ctx)).status, 202);
     assert.equal((await router.handle(new Request("http://t/subscribe"), this.#ctx)).status, 200);
   }

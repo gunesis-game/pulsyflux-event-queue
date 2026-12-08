@@ -15,6 +15,12 @@ export interface AppConfig {
   readonly schemaDraft: SchemaDraft;
   /** Largest request body; a queue message is capped at 128 KB. */
   readonly maxBodyBytes: number;
+  /** Largest queue message (Cloudflare Queues: 128 KB). */
+  readonly maxMessageBytes: number;
+  /** Longest queue name (Cloudflare Queues: 63). */
+  readonly maxQueueNameLength: number;
+  /** How long an unread message is kept (Workers Free: 24 hours). */
+  readonly messageRetentionHours: number;
   readonly cors: Record<string, string>;
   /** Everything but maxSubrequests, which comes from Env. */
   readonly subscription: Omit<SubscriptionSettings, "maxSubrequests">;

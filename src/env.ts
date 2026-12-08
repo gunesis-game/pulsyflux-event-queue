@@ -8,4 +8,6 @@ export interface Env {
   readonly MAX_QUEUES?: string;
   /** Pulls + acks one SSE connection may make before it asks the client to reconnect. */
   readonly MAX_SUBREQUESTS?: string;
+  /** Queue operations included per day, reported by GET /limits. Workers Free: 10,000. */
+  readonly QUEUE_OPERATIONS_PER_DAY?: string;
 }
