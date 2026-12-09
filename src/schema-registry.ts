@@ -4,7 +4,7 @@ import { Validator, type OutputUnit, type Schema, type SchemaDraft } from "@cfwo
  * This Worker copy's schema cache: each schema and its JSON Schema validator, in
  * memory, keyed by schema hash. Memory belongs to one short-lived Worker copy, so a
  * schema may be missing here; another copy's cache can supply it through the
- * channel's Notifier (see ChannelNotifier), or the publisher resends it.
+ * channel's hub (see HubClient), or the publisher resends it.
  */
 export class SchemaRegistry {
   readonly #validators = new Map<string, Validator>();

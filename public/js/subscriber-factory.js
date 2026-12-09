@@ -11,7 +11,7 @@ export class SubscriberFactory {
   /**
    * @param {import("./api-client.js").ApiClient} api
    * @param {typeof fetch} fetchFn
-   * @param {import("./ops-meter.js").OpsMeter} meter
+   * @param {import("./request-meter.js").RequestMeter} meter
    * @param {number} failureMs wait before retrying a failed connection
    */
   constructor(api, fetchFn, meter, failureMs) {
@@ -21,8 +21,8 @@ export class SubscriberFactory {
     this.#failureMs = failureMs;
   }
 
-  create(slot, channelId, budget) {
+  create(slot, channelId) {
     const reader = new SseReader(this.#fetch, this.#api.subscribeUrl(channelId), this.#failureMs);
-    return new SimulatedSubscriber(slot, channelId, reader, this.#meter, budget);
+    return new SimulatedSubscriber(slot, channelId, reader, this.#meter);
   }
 }

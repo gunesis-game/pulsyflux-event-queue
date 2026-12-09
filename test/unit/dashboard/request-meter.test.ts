@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { OpsMeter } from "../../../public/js/ops-meter.js";
+import { RequestMeter } from "../../../public/js/request-meter.js";
 import { TestSuite } from "../../support/test-suite.ts";
 
 /** An in-memory Storage. */
@@ -10,15 +10,15 @@ class MemoryStorage {
   keys(): string[] { return [...this.#items.keys()]; }
 }
 
-class OpsMeterTest extends TestSuite {
+class RequestMeterTest extends TestSuite {
   countsPerUtcDayAndProjectsThePace(): void {
     const storage = new MemoryStorage();
     let now = Date.UTC(2026, 11, 8, 23, 59, 30);
-    const meter = new OpsMeter(storage, () => now, "ops.");
+    const meter = new RequestMeter(storage, () => now, "ops.");
     meter.record(1);
     meter.record(2);
     assert.equal(meter.today(), 3);
-    assert.equal(meter.pacePerDay(), 3 * 1440); // 3 ops in the last minute
+    assert.equal(meter.pacePerDay(), 3 * 1440); // 3 requests in the last minute
     now += 60_000; // next UTC day, and the minute has passed
     assert.equal(meter.today(), 0);
     assert.equal(meter.pacePerDay(), 0);
@@ -26,4 +26,4 @@ class OpsMeterTest extends TestSuite {
   }
 }
 
-new OpsMeterTest().register();
+new RequestMeterTest().register();

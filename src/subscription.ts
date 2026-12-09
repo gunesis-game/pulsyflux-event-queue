@@ -1,57 +1,39 @@
-import type { ChannelNotifier } from "./channel-notifier.ts";
-import type { Doorbell } from "./doorbell.ts";
-import type { PulledMessage } from "./pulled-message.ts";
-import type { QueueClient } from "./queue-client.ts";
+import type { HubClient } from "./hub-client.ts";
 import type { SseStream } from "./sse-stream.ts";
-import type { SubscriptionSettings } from "./subscription-settings.ts";
 
 /**
- * Feeds one SSE stream from one channel's queue, without polling. It opens a
- * socket to the channel's Notifier and waits; each publish rings it, and only
- * then does it pull: write each message as an event, acknowledge only what was
- * written. Unacknowledged messages return to the queue when their visibility
- * timeout runs out, so a dropped client loses nothing. Each message reaches ONE
- * subscriber: whoever pulls it first.
+ * One SSE stream on one channel. It joins the channel's hub over a socket and writes
+ * every event the hub sends as an SSE event, in order. Every subscriber gets every
+ * message published while it is connected; nothing is kept for later, so a message
+ * published while a subscriber is away is not delivered to it.
  *
- * While nothing is published it makes no Queue operations; it only writes a
- * `: ping` comment now and then so proxies keep the stream open. A ring whose pull
- * finds nothing (another subscriber was faster) writes `: empty`.
- *
- * Every pull, ack and Notifier call is a subrequest, and a request may make only
- * so many (50 on Workers Free). When the budget is spent the stream ends and
- * EventSource reconnects on its own. So does a stream whose Notifier socket closes.
+ * While nothing is published it only writes a `: ping` comment now and then, so
+ * proxies keep the stream open; that costs nothing. Its first comment, `: connected`,
+ * comes once it has joined: every publish after that reaches it. The stream ends when the
+ * client leaves or the hub socket closes; EventSource then reconnects on its own.
  */
 export class Subscription {
-  readonly #client: QueueClient;
-  readonly #notifier: ChannelNotifier;
+  readonly #hub: HubClient;
   readonly #channelId: string;
-  readonly #queueId: string;
   readonly #stream: SseStream;
-  readonly #bell: Doorbell;
   readonly #signal: AbortSignal;
-  readonly #settings: SubscriptionSettings;
-  #budget: number;
+  readonly #heartbeatMs: number;
+  readonly #reconnectMs: number;
 
   constructor(
-    client: QueueClient,
-    notifier: ChannelNotifier,
+    hub: HubClient,
     channelId: string,
-    queueId: string,
     stream: SseStream,
-    bell: Doorbell,
     signal: AbortSignal,
-    settings: SubscriptionSettings,
-    subrequestsUsed: number,
+    heartbeatMs: number,
+    reconnectMs: number,
   ) {
-    this.#client = client;
-    this.#notifier = notifier;
+    this.#hub = hub;
     this.#channelId = channelId;
-    this.#queueId = queueId;
     this.#stream = stream;
-    this.#bell = bell;
     this.#signal = signal;
-    this.#settings = settings;
-    this.#budget = settings.maxSubrequests - subrequestsUsed;
+    this.#heartbeatMs = heartbeatMs;
+    this.#reconnectMs = reconnectMs;
   }
 
   response(): Response {
@@ -59,79 +41,43 @@ export class Subscription {
   }
 
   async run(): Promise<void> {
-    const lost = new AbortController(); // aborted when the Notifier socket closes
+    const lost = new AbortController(); // the hub socket closed or the client stopped reading
     const stop = AbortSignal.any([this.#signal, lost.signal]);
     let socket: WebSocket | null = null;
+    let writes = Promise.resolve();
     try {
-      await this.#stream.retry(this.#settings.reconnectMs);
-      await this.#stream.comment("connected");
-      this.#budget -= 2; // opening the socket, and asking for the schema if this copy lacks it
-      socket = await this.#notifier.listen(this.#channelId, () => this.#bell.ring(), () => lost.abort());
-      this.#bell.ring(); // deliver what was published before we listened
-      while (!stop.aborted && this.#budget >= 2) {
-        const rung = await this.#bell.wait(this.#settings.heartbeatMs, stop);
-        if (stop.aborted) return;
-        if (!rung) {
-          await this.#stream.comment("ping"); // no Queue operation: keeps proxies from closing the idle stream
-          continue;
-        }
-        if (!(await this.#drain())) return; // client is gone
+      await this.#stream.retry(this.#reconnectMs);
+      socket = await this.#hub.join(
+        this.#channelId,
+        (id, event) => {
+          writes = writes.then(() => this.#stream.event(id, event)).catch(() => lost.abort());
+        },
+        () => lost.abort(),
+      );
+      await this.#stream.comment("connected"); // from here on, every publish reaches this stream
+      while (!stop.aborted) {
+        await this.#pause(stop);
+        if (!stop.aborted) await this.#stream.comment("ping").catch(() => lost.abort()); // the client is gone
       }
     } catch (err) {
       console.error("subscription ended", err);
     } finally {
-      if (socket) this.#notifier.leave(socket);
+      if (socket) this.#hub.leave(socket);
+      await writes;
       await this.#stream.close();
     }
   }
 
-  /** Pulls until the queue is empty or the budget is spent; false once the client is gone. */
-  async #drain(): Promise<boolean> {
-    while (this.#budget >= 2) {
-      const messages = await this.#pull();
-      if (messages.length === 0) {
-        await this.#stream.comment("empty");
-        return true;
-      }
-      const delivered = await this.#deliver(messages);
-      await this.#ack(delivered);
-      if (delivered.length < messages.length) return false;
-      if (messages.length < this.#settings.batchSize) return true; // the queue is drained: skip an empty pull
-    }
-    return true;
-  }
-
-  async #pull(): Promise<PulledMessage[]> {
-    this.#budget--;
-    return this.#client.pullMessages(this.#queueId, this.#settings.batchSize, this.#settings.visibilityTimeoutMs);
-  }
-
-  /** Writes messages in order; returns the lease ids of those written. */
-  async #deliver(messages: PulledMessage[]): Promise<string[]> {
-    const delivered: string[] = [];
-    for (const msg of messages) {
-      try {
-        await this.#stream.event(this.#eventId(msg), msg.body);
-        delivered.push(msg.lease_id);
-      } catch {
-        break; // the rest return to the queue after the visibility timeout
-      }
-    }
-    return delivered;
-  }
-
-  async #ack(leaseIds: string[]): Promise<void> {
-    if (leaseIds.length === 0) return;
-    this.#budget--;
-    await this.#client.ackMessages(this.#queueId, leaseIds);
-  }
-
-  /** The event id set at publish time, or the queue's message id. */
-  #eventId(msg: PulledMessage): string {
-    try {
-      return JSON.parse(msg.body).id ?? msg.id;
-    } catch {
-      return msg.id;
-    }
+  /** Waits one heartbeat, or until `stop` aborts. */
+  #pause(stop: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        stop.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, this.#heartbeatMs);
+      stop.addEventListener("abort", done, { once: true });
+    });
   }
 }

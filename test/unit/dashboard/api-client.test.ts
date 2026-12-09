@@ -8,10 +8,10 @@ class ApiClientTest extends TestSuite {
     const fetchFn = async (_url: string, init: RequestInit) => {
       const body = JSON.parse(String(init.body));
       bodies.push(body);
-      return "schema" in body ? Response.json({ queued: true, id: "e1" }, { status: 202 }) : Response.json({}, { status: 428 });
+      return "schema" in body ? Response.json({ id: "e1", delivered: 1 }) : Response.json({}, { status: 428 });
     };
     const res = await new ApiClient("http://t", fetchFn).publish("orders-x", { a: 1 }, { type: "object" });
-    assert.equal(res.status, 202);
+    assert.equal(res.status, 200);
     assert.equal(res.retried, true);
     assert.deepEqual(bodies, [
       { channel_id: "orders-x", data: { a: 1 } },

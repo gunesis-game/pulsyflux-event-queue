@@ -1,4 +1,4 @@
-/** Stands in for the Worker's end of a WebSocket to the Notifier. */
+/** Stands in for the Worker's end of a WebSocket to a channel's hub. */
 export class FakeSocket {
   readonly sent: string[] = [];
   accepted = false;
@@ -23,12 +23,12 @@ export class FakeSocket {
     this.#listeners.set(type, [...(this.#listeners.get(type) ?? []), listener]);
   }
 
-  /** The Notifier sends `data` down the socket. */
+  /** The hub sends `data` down the socket. */
   receive(data: unknown): void {
     for (const listener of this.#listeners.get("message") ?? []) listener({ data });
   }
 
-  /** The Notifier's end closes. */
+  /** The hub's end closes. */
   drop(): void {
     for (const listener of this.#listeners.get("close") ?? []) listener({});
   }

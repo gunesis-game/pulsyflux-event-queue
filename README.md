@@ -1,14 +1,14 @@
 # pulsyflux-event-queue
 
-A small publish/subscribe service on Cloudflare Workers, built on
-[Cloudflare Queues](https://developers.cloudflare.com/queues/) alone. Clients create
-**channels** at runtime. Each channel is one queue bound to one JSON Schema. Publishers
-send data that is validated against that schema, and subscribers receive it as a
-[Server-Sent Events](https://developer.mozilla.org/docs/Web/API/Server-sent_events) stream.
+A small publish/subscribe service on Cloudflare Workers. Clients create **channels** at
+runtime: a channel is a name bound to one JSON Schema. Publishers send data that is
+validated against that schema, and **every subscriber connected at the time** receives
+it as a [Server-Sent Events](https://developer.mozilla.org/docs/Web/API/Server-sent_events)
+stream.
 
-Nothing is stored except queue messages: no D1, KV or Durable Object storage, and no build
-step. Nothing polls: one small Durable Object per channel, the **Notifier**, acts as a
-doorbell that wakes subscribers when something is published.
+Nothing is stored: no queues, no D1, KV or Durable Object storage, and no build step.
+Nothing polls. One small Durable Object per channel, the channel's **hub**, passes each
+publish straight on to the channel's subscribers and keeps nothing.
 A dashboard at [`/`](https://messagebus.gunesis.net/) shows the limits and quotas, builds
 schemas for new channels, and simulates publishers and subscribers.
 
@@ -18,57 +18,56 @@ an ordinary client of the public API and never shapes how the API behaves.
 ## How it works
 
 ```
-POST /channels {name, schema}  ──▶ create queue "ch-<channel_id>" + HTTP pull consumer
-                                   ──▶ wait until the queue accepts pulls
+POST /channels {name, schema}  ──▶ check name and schema, keep the schema in this Worker copy's memory
                                    ◀── 201 {channel_id: "<name>-<schema hash>"}
-                                   ──▶ for 25 s: leave a reference to this copy's schema cache with the Notifier
+                                   ──▶ for 25 s: leave a reference to this copy's schema cache with the hub
 
-POST /publish {channel_id, data} ──▶ schema not in this copy? ask the Notifier, which asks the references
-                                   ──▶ validate data against the schema ──▶ send to the channel's queue
-                                   ──▶ ring the channel's Notifier ──▶ sends "ring" down every subscriber's socket
+POST /publish {channel_id, data} ──▶ schema not in this copy? ask the hub, which asks the references
+                                   ──▶ validate data against the schema
+                                   ──▶ hub.publish() ──▶ the event goes down every subscriber's socket
+                                   ◀── 200 {id, delivered: <subscribers reached>}
 
-GET /subscribe?channel_id=…      ──▶ open a WebSocket to the channel's Notifier, then wait (the Notifier hibernates)
-                                   ◀── SSE stream ◀── on each ring: pull + ack from the channel's queue
+GET /subscribe?channel_id=…      ──▶ open a WebSocket to the channel's hub (the hub hibernates while idle)
+                                   ◀── SSE stream ◀── each event the hub sends
 ```
 
-- **The Notifier is a doorbell, not storage.** One Durable Object per channel, named by
-  its `channel_id`. Each Worker run holding an SSE stream opens a WebSocket to it, which
-  the Notifier accepts with the
+- **The hub passes messages on and keeps nothing.** One Durable Object per channel,
+  named by its `channel_id`; it comes to life on first use. Worker copies can't reach
+  each other directly, so the hub is where a publish on one copy meets the subscribers
+  held by every other copy. Each Worker run holding an SSE stream opens a WebSocket to
+  the hub, which accepts it with the
   [WebSocket Hibernation API](https://developers.cloudflare.com/durable-objects/best-practices/websockets/).
-  A publish calls `notify()`, which sends `ring` down every socket; each subscriber
-  then pulls once. Between publishes the Notifier hibernates: the sockets stay connected
-  and no duration is billed. Messages stay in the queue. When a stream ends its socket
-  closes and the Notifier forgets it; if the Notifier's end closes, the stream ends and
-  `EventSource` reconnects. WebSockets are used only here, between the Worker and the
-  Notifier; clients always get SSE.
-- **The Notifier also reaches the Worker copies' schema caches**, never holding the
-  schemas. A copy that lacks a schema calls `askForSchema()`. The Notifier asks, in order:
+  A publish calls `publish()`, which sends the event down every socket and forgets it.
+  Between publishes the hub hibernates: the sockets stay connected and no duration is
+  billed. When a stream ends its socket closes and the hub forgets it; if the hub's end
+  closes, the stream ends and `EventSource` reconnects. WebSockets are used only here,
+  between the Worker and the hub; clients always get SSE.
+- **The hub also reaches the Worker copies' schema caches**, never holding the schemas.
+  A copy that lacks a schema calls `askForSchema()`. The hub asks, in order:
   - the channel's creator, which leaves a callback into its cache (`thisIsWhereIAm`) and
     keeps its run open for 25 s after answering 201 (`waitUntil`; the limit is 30 s).
-    While that callback is held the Notifier can't hibernate;
+    While that callback is held the hub can't hibernate;
   - every subscriber's socket, at once. Each Worker copy answers from its own memory, and
-    the first schema wins (2 s at most).
+    the first schema wins (2 s at most). A subscriber's copy that lacks the schema asks
+    for it when it joins, so it can answer.
 
 - **channel_id** is `<name>-<schema hash>`: the channel name plus the first 32 hex
-  characters of SHA-256 over the schema with its object keys sorted. The channel's queue
-  is named `ch-<channel_id>`, so the queue itself records the channel and its schema hash.
-- **A channel's queue and its schema belong together.** Every message in a queue complies
-  with that queue's schema. A queue can hold only messages, so the schema lives in the
-  memory of the Worker copies that have seen it. Cloudflare runs many short-lived copies,
-  each with its own memory, so the copy that serves a request may not have it. It then
-  asks the channel's Notifier, which asks the schema references above until one answers.
-  So a channel created and then published to on another copy works, and so does any
-  channel whose subscribers' copies hold the schema. Only when no holder is alive (no such subscriber, and more
-  than 25 s since creation) does publish answer **`428 schema required`**; the publisher
-  resends with `"schema"` added. A schema from another copy or from the publisher must
-  hash to the value in `channel_id`, so it cannot be swapped.
+  characters of SHA-256 over the schema with its object keys sorted. The same name and
+  schema always give the same channel.
+- **A channel and its schema belong together.** Every message published to a channel
+  complies with its schema. Nothing is stored, so the schema lives in the memory of the
+  Worker copies that have seen it. Cloudflare runs many short-lived copies, each with its
+  own memory, so the copy that serves a request may not have it. It then asks the
+  channel's hub, which asks the schema references above until one answers. So a channel
+  created and then published to on another copy works, and so does any channel with a
+  subscriber. Only when no holder is alive (no subscriber, and more than 25 s since
+  creation) does publish answer **`428 schema required`**; the publisher resends with
+  `"schema"` added. A schema from another copy or from the publisher must hash to the
+  value in `channel_id`, so it cannot be swapped.
 - **Validation** runs at runtime with
   [`@cfworker/json-schema`](https://github.com/cfworker/cfworker/tree/main/packages/json-schema)
   (JSON Schema draft 2020-12). Ajv cannot be used here: it compiles schemas with
   `new Function()`, which Workers forbid.
-- **Queues are created and read through the Queues REST API**, since runtime-created
-  queues have no Worker bindings. Pulling needs an API token
-  ([Pull consumers → Consumer authentication](https://developers.cloudflare.com/queues/configuration/pull-consumers/#2-consumer-authentication)).
 
 ## API
 
@@ -83,44 +82,23 @@ The service is served only at **`https://messagebus.gunesis.net`** (in the examp
 
 | Status | Meaning |
 |---|---|
-| `201 {"channel_id": "orders-3f2a…"}` | Channel and its queue created, and the queue accepts pulls |
-| `409` | Name already in use |
+| `201 {"channel_id": "orders-3f2a…"}` | The channel's id. Nothing is created or stored; creating the same channel again gives the same id |
 | `422` | Invalid name (1–25 chars of `a-z`, `0-9`, `-`; no leading/trailing `-`) or unusable schema |
-| `503` | The new queue didn't accept pulls in time; it was deleted, so retry the same request (`Retry-After: 5`) |
-| `507` | The account holds `MAX_QUEUES` queues; no more channels can be created |
 
-A new pull consumer takes a moment to go live; until then a pull fails with a 405. So
-the Worker answers `201` only once a test pull works: up to 10 tries, 500 ms apart.
-Each try is one Queue read. This is the only place the Worker waits and retries, and
-it happens once per channel.
-
-### `GET /channels`
-
-Every channel in the account, read from its queue names. Schemas are not included: the
-Worker keeps them in memory only.
-
-```json
-{ "channels": [{ "channel_id": "orders-3f2a…", "name": "orders", "schema_hash": "3f2a…" }] }
-```
+Two channels may share a name if their schemas differ: the id tells them apart.
 
 ### `GET /limits`
 
-How many queues the account holds, and the limits this deploy runs under.
+The limits the service runs under.
 
 ```json
 {
-  "queues": { "used": 3, "channels": 2, "max": 10000 },
   "limits": {
-    "max_queues": 10000, "queue_operations_per_day": 10000, "subrequests_per_stream": 45,
-    "max_body_bytes": 120000, "max_message_bytes": 128000, "max_channel_name_length": 25,
-    "max_queue_name_length": 63, "message_retention_hours": 24, "schema_draft": "2020-12",
-    "heartbeat_interval_ms": 30000, "pull_batch_size": 10, "visibility_timeout_ms": 30000
+    "hub_requests_per_day": 100000, "max_body_bytes": 120000, "max_channel_name_length": 25,
+    "schema_draft": "2020-12", "heartbeat_interval_ms": 30000
   }
 }
 ```
-
-Both list the account's queues through the REST API (one call per 500 queues). That is
-not a Queue operation, so it doesn't count against the daily quota.
 
 ### `POST /publish`
 
@@ -130,12 +108,11 @@ not a Queue operation, so it doesn't count against the daily quota.
 
 | Status | Meaning |
 |---|---|
-| `202 {"queued": true, "id": "<event id>"}` | Valid and queued |
+| `200 {"id": "<event id>", "delivered": 2}` | Valid, and sent to the `delivered` subscribers connected now (0 if none) |
 | `428` | No live Worker copy holds the schema: resend with `"schema": { … }` added |
 | `409` | The schema sent doesn't match `channel_id` |
 | `422` | Invalid `channel_id`, missing `data`, or `data` fails the schema (errors in `details`) |
-| `404` | No such channel |
-| `413` | Body over 120,000 bytes (queue messages are capped at 128 KB) |
+| `413` | Body over 120,000 bytes |
 
 A publisher only needs a small retry:
 
@@ -150,12 +127,13 @@ async function publish(channelId, schema, data) {
 
 ### `GET /subscribe?channel_id=…`
 
-An SSE stream of the channel's events. Each event's `data` is the JSON message
-`{"id", "channel_id", "time", "data"}`, and its SSE `id` is the event id.
+An SSE stream of the channel's events, from the moment it is connected. Each event's
+`data` is the JSON message `{"id", "channel_id", "time", "data"}`, and its SSE `id` is
+the event id.
 
-Comments on the stream: `: connected`; `: ping` every 30 seconds while idle (a
-heartbeat, no Queue operation); `: empty` when a ring's pull found nothing because
-another subscriber took the message.
+Comments on the stream: `: connected` once the stream has joined the channel's hub
+(every publish after it reaches this stream); `: ping` every 30 seconds while idle, a
+heartbeat that costs nothing.
 
 ```js
 const events = new EventSource(`${base}/subscribe?channel_id=${channelId}`);
@@ -169,74 +147,72 @@ served from `public/` as Workers assets, before the Worker runs, and uses only t
 above, like any other client. It shows the API as it is; nothing in the API exists for
 the dashboard's sake.
 
-- **Limits and quotas.** Queues in the account against `MAX_QUEUES`; Queue operations
-  today against the daily quota; what one message costs with the subscribers you're running;
-  the stream budget, message size and name limits; and the delivery settings.
-  The operations figure is an **estimate of what this browser caused** (a publish is 1
-  write, a delivered event a read and a delete, an empty pull a read). The account's
-  real total is in the Cloudflare dashboard.
-- **Channels.** Lists every channel. **+ New** opens the schema maker: start from a
-  template, add fields (text, number, integer, yes/no, one-of, list, object, nested
-  as deep as needed), mark them required or optional, and set lengths, ranges, formats,
-  patterns and allowed values. The JSON Schema, example data and the resulting
-  `channel_id` update as you type; **Edit as JSON** takes any draft 2020-12 schema.
+- **Limits and quotas.** Hub requests today against the daily quota; what one message
+  costs with the subscribers you're running; message size and name limits; and the
+  delivery settings. The request figure is an **estimate of what this browser caused**
+  (a publish is 1 request, each stream opened 1 more). The account's real total is in
+  the Cloudflare dashboard.
+- **Channels.** The service keeps no list of channels, so the dashboard lists the ones
+  this browser created or opened by link (`/#<channel_id>`), in `localStorage`.
+  **+ New** opens the schema maker: start from a template, add fields (text, number,
+  integer, yes/no, one-of, list, object, nested as deep as needed), mark them required
+  or optional, and set lengths, ranges, formats, patterns and allowed values. The JSON
+  Schema, example data and the resulting `channel_id` update as you type; **Edit as
+  JSON** takes any draft 2020-12 schema.
 - **Publish.** Valid and invalid example data made from the schema, a request size gauge
   against the 120,000-byte limit, and bursts of random messages. The result shows the
-  service's answer, including the validation errors of a `422`.
+  service's answer: how many subscribers a message reached, or the validation errors of
+  a `422`.
 - **Subscribers.** Up to 8 simulated subscribers on the selected channel, each its own
-  SSE stream with its subrequest budget and reconnects. The live map shows each message
-  entering the queue and leaving on the line of the one subscriber that got it.
-- **Schemas stay in your browser.** The dashboard remembers in `localStorage` the schema
-  of each channel it creates, so it can answer a `428`. For a channel created elsewhere,
-  paste its schema once; it is checked against the channel's hash.
+  SSE stream. The live map shows each message entering the hub and leaving on the line
+  of every subscriber that got it.
+- **Schemas stay in your browser.** The dashboard remembers the schema of each channel
+  it creates, so it can answer a `428`. For a channel opened by link, paste its schema
+  once; it is checked against the channel's hash.
 
-Idle subscribers cost no Queue operations: they wait for the Notifier. Each publish
-wakes every subscriber and each pulls once, so a message costs 1 write, 1 pull per
-subscriber and 1 ack. The dashboard loads the limits when it opens and after you create
-a channel; it doesn't poll.
+Idle subscribers cost nothing. The dashboard loads the limits once when it opens; it
+doesn't poll.
 
 ## Behaviour and limits
 
-- **Each message goes to one subscriber of the channel**: whoever pulls it first. A queue
-  is a work queue, not a broadcast.
-- **Nothing is lost when a client drops.** A pulled message is acknowledged only after it
-  was written to the stream; otherwise it returns to the queue after 30 seconds.
-- **Busy streams end periodically and reconnect.** Every pull, ack and Notifier call is a
-  subrequest (Workers Free: 50 per request). A stream counts 3 for its queue lookup,
-  opening its Notifier socket and a possible schema lookup, then 2 per delivered batch. After
-  `MAX_SUBREQUESTS` it closes and `EventSource` reconnects within a second. An idle
-  stream uses none and stays open. On Workers Paid (10,000 per request), raise it.
-- **Queue operations** (Workers Free: 10,000/day; Paid: 1M/month included): each message
-  costs a write, a read and a delete. Every subscriber is woken and pulls, and **a pull
-  costs a read even when it finds nothing**, so with N subscribers a message costs about
-  N + 2 operations. Waiting costs nothing.
-- **Creating a channel** costs one Queue read per readiness check, usually one or two,
-  and 2 Durable Object requests (leaving and removing the schema reference). Holding the
-  reference for 25 s uses no Worker CPU; it keeps the Notifier from hibernating for 25 s,
-  ≈ 3.2 GB-s at 128 MB.
+- **Every subscriber gets every message** published while it is connected. It is a
+  broadcast, not a work queue.
+- **Nothing is kept.** A message published while nobody is subscribed reaches no one
+  (`delivered: 0`), and a subscriber that is away, or reconnecting, misses what is
+  published meanwhile. There is no replay.
+- **Order:** each subscriber gets a channel's messages in the order the hub received
+  them; the hub handles one call at a time.
+- **Worker requests** (Workers Free: 100,000/day): one per create, publish and subscribe.
+  A `428` resend is a second one.
+- **Subrequests** (Workers Free: 50 per request): a publish makes 1 (the hub), or 2 when
+  its copy lacks the schema; a stream makes 1 (its socket), or 2 when its copy lacks the
+  schema; a create makes 2. Messages on an open socket are not subrequests, so a stream
+  stays open however much arrives.
 - **Durable Object requests** (Workers Free: 100,000/day):
-  - one per publish (the ring), plus one when the serving copy lacks the schema;
+  - one per publish, plus one when the serving copy lacks the schema;
   - one per stream (opening the socket), plus one when its copy lacks the schema. Closing
     the socket is free;
   - two per channel created;
   - each subscriber's answer to a schema question counts as 1/20 of a request (incoming
-    WebSocket messages are billed 20:1); `ring` and the questions themselves are free
-    (outgoing messages).
+    WebSocket messages are billed 20:1); events and questions sent down the sockets are
+    free (outgoing messages).
+
+  So 1,000 publishes, 100 streams opened and 100 channels created a day come to about
+  1,000 + 100 + 200 = 1,300 requests (≈ 1.3%), and a message costs 1 request however
+  many subscribers it reaches.
 - **Durable Object duration** (Workers Free: 13,000 GB-s/day, billed as 128 MB while the
-  Notifier is awake and can't hibernate): a waiting Notifier hibernates and costs
-  nothing, however many sockets are open and however long. A publish wakes it for well
-  under a second; a created channel keeps it awake 25 s (≈ 3.2 GB-s). So 1,000 publishes
-  and 100 channels created a day come to roughly 0.1 GB-s × 1,000 + 3.2 GB-s × 100 ≈
-  420 GB-s, about 3%. Before the sockets, one channel subscribed all day used ≈ 11,000.
-  Over a free limit, Durable Object calls fail rather than bill.
-- **A missed ring delays delivery until the next one.** A message whose subscriber
-  dropped before acking returns to the queue after 30 seconds and is delivered on the
-  next publish or when a subscriber (re)connects, not on its own.
-- **Queue count:** channel creation refuses at `MAX_QUEUES` (default 10,000, the
-  per-account limit, shared with any other queues in the account).
-- **Free-plan retention:** unread messages expire after 24 hours.
-- **Channel creation is public**; anyone with the URL can create channels until
-  `MAX_QUEUES` is reached.
+  hub is awake and can't hibernate): a waiting hub hibernates and costs nothing, however
+  many sockets are open and however long. A publish wakes it for well under a second; a
+  created channel keeps it awake 25 s (≈ 3.2 GB-s). So 1,000 publishes and 100 channels
+  created a day come to at most about 0.1 GB-s × 1,000 + 3.2 GB-s × 100 ≈ 420 GB-s,
+  about 3%. Over a free limit, Durable Object calls fail rather than bill.
+- **Worker CPU** (Workers Free: 10 ms per request): each event a stream writes costs its
+  Worker run a little CPU (parsing the hub's message and writing it out). Should a very
+  busy stream run out, it ends and `EventSource` reconnects within a second; events
+  published in that gap are missed.
+- **Message size:** a request body is at most 120,000 bytes, schema included.
+- **Channel creation is public** and free: anyone with the URL can make channel ids. A
+  channel costs nothing until it is used.
 
 ## Code
 
@@ -251,35 +227,27 @@ every dependency injected through constructors. The coding rules are in
 | File | Class / interface | Purpose |
 |---|---|---|
 | `index.ts` | `PulsyfluxWorker` (default export) | Worker entry; holds the `Container` and all settings (`AppConfig`) |
-| `container.ts` | `Container` | Composition root: builds the object graph; keeps per-copy state (`SchemaRegistry`, `ChannelDirectory`) |
-| `app-config.ts` | `AppConfig` (interface) | Fixed settings: API base, queue prefix, hash, name and size limits, CORS, subscription tuning |
+| `container.ts` | `Container` | Composition root: builds the object graph; keeps the per-copy `SchemaRegistry` |
+| `app-config.ts` | `AppConfig` (interface) | Fixed settings: hash length, CORS, schema hold, reconnect delay, limits |
+| `service-limits.ts` | `ServiceLimits` (interface) | The limits `GET /limits` reports and the service applies |
 | `router.ts` | `Router` | Routes to the handlers; CORS; unexpected errors → 500 |
-| `list-channels-handler.ts` | `ListChannelsHandler` | `GET /channels`: the account's channels, from queue names |
-| `limits-handler.ts` | `LimitsHandler` | `GET /limits`: queue usage and the deploy's limits |
-| `service-limits.ts` | `ServiceLimits` (interface) | The limits `GET /limits` reports |
-| `create-channel-handler.ts` | `CreateChannelHandler` | `POST /channels`: checks name, schema and queue limit; creates the queue and pull consumer and waits until it accepts pulls; then offers its schema reference for 25 s |
-| `publish-handler.ts` | `PublishHandler` | `POST /publish`: ensures the schema (from another copy, else 428), validates `data`, sends the event, rings the Notifier |
-| `subscribe-handler.ts` | `SubscribeHandler` | `GET /subscribe`: finds the channel's queue and starts a `Subscription` |
+| `limits-handler.ts` | `LimitsHandler` | `GET /limits` |
+| `create-channel-handler.ts` | `CreateChannelHandler` | `POST /channels`: checks name and schema, answers the channel id, then offers its schema reference for 25 s |
+| `publish-handler.ts` | `PublishHandler` | `POST /publish`: ensures the schema (from another copy, else 428), validates `data`, sends the event through the hub |
+| `subscribe-handler.ts` | `SubscribeHandler` | `GET /subscribe`: starts a `Subscription` |
 | `subscription-factory.ts` | `SubscriptionFactory` | Creates a `Subscription` and its `SseStream` per subscriber |
-| `subscription.ts` | `Subscription` | Behind one SSE stream: listens to the Notifier over a socket, and on each ring pulls → writes → acks, within the subrequest budget; ends if the socket closes |
-| `subscription-settings.ts` | `SubscriptionSettings` (interface) | Batch size, visibility timeout, heartbeat, reconnect delay, subrequest budget |
-| `doorbell.ts` | `Doorbell` | Wakes a waiting `Subscription`; keeps a ring that comes while it's busy |
-| `notifier.ts` | `Notifier` (Durable Object, re-exported by `index.ts`) | A channel's doorbell: accepts subscribers' hibernatable WebSockets and rings them on publish; asks the creator's callback, then the sockets, for the schema |
-| `schema-question.ts` | `SchemaQuestion` | One schema question sent to the Notifier's sockets: the first schema answered, or null when all answered without one or 2 s passed |
-| `listener-list.ts` | `ListenerList` | The Notifier's callbacks into creators' schema caches: asks in turn for the first answer; drops ones that fail |
-| `channel-notifier.ts` | `ChannelNotifier` | Reaches a channel's Notifier: listen over a WebSocket (answers rings and schema questions), leave, ring; offers the creator's schema reference and takes in schemas from others (hash-checked) |
+| `subscription.ts` | `Subscription` | Behind one SSE stream: joins the hub over a socket and writes each event; pings while idle; ends if the socket closes |
+| `hub.ts` | `Hub` (Durable Object, re-exported by `index.ts`) | A channel's hub: accepts subscribers' hibernatable WebSockets and sends each publish down all of them; asks the creator's callback, then the sockets, for the schema |
+| `hub-client.ts` | `HubClient` | Reaches a channel's hub: publish, join over a WebSocket (passes events on, answers schema questions), leave; offers the creator's schema reference and takes in schemas from others (hash-checked) |
+| `schema-holders.ts` | `SchemaHolders` | The hub's callbacks into creators' schema caches: asks in turn for the first answer; drops ones that fail |
+| `schema-question.ts` | `SchemaQuestion` | One schema question sent to the hub's sockets: the first schema answered, or null when all answered without one or 2 s passed |
 | `sse-stream.ts` | `SseStream` | SSE response body: events, comments, retry hint |
-| `channel-id.ts` | `ChannelId` | A channel's name and schema hash; formats `<name>-<hash>` and its queue name |
-| `channel-id-parser.ts` | `ChannelIdParser` | Creates and parses channel ids, recognises channel queues, checks names |
-| `channel-directory.ts` | `ChannelDirectory` | Channel id → queue id cache; name-in-use checks |
+| `channel-id.ts` | `ChannelId` | A channel's name and schema hash; formats `<name>-<hash>` |
+| `channel-id-parser.ts` | `ChannelIdParser` | Creates and parses channel ids, checks names |
 | `schema-hasher.ts` | `SchemaHasher` | Canonical JSON and the SHA-256 schema hash |
 | `schema-registry.ts` | `SchemaRegistry` | This copy's schema cache: schemas and `@cfworker/json-schema` validators keyed by hash |
 | `json-body-reader.ts` | `JsonBodyReader` | Reads a JSON-object body within the size limit |
-| `queue-client.ts` | `QueueClient` | Queues REST API: list, create, add pull consumer, check it is live, delete, send, pull, ack |
-| `queue-api-error.ts` | `QueueApiError` | A failed Queues API call, with its HTTP status |
-| `queue-info.ts` | `QueueInfo` (interface) | A queue as the API lists it |
-| `pulled-message.ts` | `PulledMessage` (interface) | A pulled message and its lease id |
-| `env.ts` | `Env` (interface) | The Worker's `NOTIFIER` binding, vars and secrets |
+| `env.ts` | `Env` (interface) | The Worker's `HUB` binding |
 
 ### Dashboard (`public/`)
 
@@ -293,10 +261,10 @@ dependencies through constructors. `index.html` and `css/dashboard.css` are the 
 | `dashboard-app.js` | `DashboardApp` | Selected channel, subscribers and limits; connects the views |
 | `api-client.js` | `ApiClient` | The service's API; resends a publish with the schema after `428` |
 | `sse-reader.js` | `SseReader` | SSE over `fetch` (sees comments too); reconnects |
-| `simulated-subscriber.js` | `SimulatedSubscriber` | One subscriber: state, events received, subrequest budget |
+| `simulated-subscriber.js` | `SimulatedSubscriber` | One subscriber: state, events received, streams opened |
 | `subscriber-factory.js` | `SubscriberFactory` | Creates a subscriber and its `SseReader` |
-| `ops-meter.js` | `OpsMeter` | Estimates this browser's Queue operations, per UTC day and current pace |
-| `schema-store.js` | `SchemaStore` | Channel schemas in `localStorage` |
+| `request-meter.js` | `RequestMeter` | Estimates this browser's hub requests, per UTC day and current pace |
+| `channel-store.js` | `ChannelStore` | This browser's channels and their schemas, in `localStorage` |
 | `schema-hasher.js` | `SchemaHasher` | The Worker's schema hash, in the browser |
 | `schema-field.js` | `SchemaField` | A schema maker field; writes its JSON Schema |
 | `schema-field-factory.js` | `SchemaFieldFactory` | Creates and retypes fields |
@@ -308,33 +276,31 @@ dependencies through constructors. `index.html` and `css/dashboard.css` are the 
 | `channels-view.js` | `ChannelsView` | Channel list |
 | `publisher-view.js` | `PublisherView` | Publish panel: editor, samples, size gauge, bursts |
 | `subscribers-view.js` | `SubscribersView` | Subscriber lanes |
-| `bus-map-view.js` | `BusMapView` | Live map of messages through the queue |
+| `bus-map-view.js` | `BusMapView` | Live map of messages through the hub |
 | `event-log-view.js` | `EventLogView` | Received events |
 | `json-highlighter.js` | `JsonHighlighter` | Coloured JSON as text nodes |
 | `toaster.js` | `Toaster` | Short notices |
 | `dom.js` | `Dom` | Builds DOM and SVG nodes; text only as text |
 
 Tests live in `test/`: `unit/` (one test class per class in `src/`, and the
-dashboard's logic classes in `unit/dashboard/`), `e2e/` (the
-channel lifecycle against real queues) and `support/` (`TestSuite`, `FakeQueueClient`,
-`FakeChannelNotifier`, `FakeNotifierNamespace`, `FakeSocket`, `Fixtures`). `Notifier`
-itself runs only in workerd, so its logic lives in `ListenerList` and `SchemaQuestion`,
-which are unit tested; the E2E test exercises its sockets.
+dashboard's logic classes in `unit/dashboard/`), `e2e/` (the channel lifecycle against
+a running Worker) and `support/` (`TestSuite`, `FakeHubClient`, `FakeHubNamespace`,
+`FakeSocket`, `Fixtures`). `Hub` itself runs only in workerd, so its logic lives in
+`SchemaHolders` and `SchemaQuestion`, which are unit tested; the E2E test exercises its
+sockets.
 
 Other files: `AGENTS.md` (rules for changing this repository), `CLAUDE.md` (points
-Claude to AGENTS.md), `wrangler.jsonc` (Worker config and limits) and
-`.github/workflows/deploy.yml` (deploys the Worker and sets its token).
+Claude to AGENTS.md), `wrangler.jsonc` (Worker config) and
+`.github/workflows/deploy.yml` (tests and deploys the Worker).
 
 ## Configuration
 
 | Name | Kind | Set by | Purpose |
 |---|---|---|---|
-| `ACCOUNT_ID` | var | workflow (`--var`) | Account for Queues API calls |
-| `QUEUES_API_TOKEN` | secret | workflow | Queues Read + Write: create queues and consumers, send, pull, ack |
-| `MAX_QUEUES` | var | `wrangler.jsonc` | Queue count at which channel creation stops |
-| `NOTIFIER` | Durable Object binding | `wrangler.jsonc` | One `Notifier` per channel (SQLite-backed class, migration `v1`) |
-| `MAX_SUBREQUESTS` | var | `wrangler.jsonc` | Pulls, acks and Notifier calls per stream before it reconnects |
-| `QUEUE_OPERATIONS_PER_DAY` | var | `wrangler.jsonc` | Daily Queue operation quota, shown by `GET /limits` and the dashboard |
+| `HUB` | Durable Object binding | `wrangler.jsonc` | One `Hub` per channel (SQLite-backed class; migration `v2` renamed it from `Notifier`) |
+
+There are no vars or secrets: the Worker calls no API and stores nothing. The limits
+are fixed in `src/index.ts`.
 
 ## Deployment
 
@@ -349,12 +315,12 @@ build ──▶ unit-tests ──▶ e2e ──▶ deploy
 1. **build**: installs, bundles the Worker (`pnpm build`, a wrangler dry run) and finds
    the Cloudflare account (or uses the `CLOUDFLARE_ACCOUNT_ID` repository variable).
 2. **unit-tests**: `pnpm test`, every class in `src/` tested with fakes; no network.
-3. **e2e**: starts the Worker with `wrangler dev` against the real Queues API, then runs
-   `pnpm test:e2e`. It creates a throwaway channel `e2e-<run id>`, checks that a duplicate
-   name and bad data are refused, publishes an event, receives it over SSE, and deletes
-   the channel's queue. A handful of Queue operations per run.
-4. **deploy**: deploys the Worker with `ACCOUNT_ID` and stores `CLOUDFLARE_QUEUES_TOKEN` as
-   its `QUEUES_API_TOKEN` secret. The deploy also applies `wrangler.jsonc`: it attaches
+3. **e2e**: starts the Worker with `wrangler dev`, with its local Durable Objects, then
+   runs `pnpm test:e2e`: it creates a channel `e2e-<run id>`, checks that bad data is
+   refused and that a publish with no subscriber reaches nobody, then opens two
+   subscribers and checks that one publish reaches both. It uses no Cloudflare account
+   and costs nothing. Any error the Worker logs fails the job.
+4. **deploy**: deploys the Worker. The deploy also applies `wrangler.jsonc`: it attaches
    the Custom Domain `messagebus.gunesis.net` (creating its DNS record and certificate in
    the `gunesis.net` zone) and turns off the `*.workers.dev` and preview URLs. The master
    token therefore also needs Workers Routes and DNS edit access on the `gunesis.net` zone.
@@ -364,7 +330,6 @@ GitHub Actions secrets:
 | Secret | Used for |
 |---|---|
 | `CLOUDFLARE_MASTER_TOKEN` | Deploying only; never stored in the Worker |
-| `CLOUDFLARE_QUEUES_TOKEN` | Account token `pulsyflux-event-queue (Queues pull)`, with Queues Read and Queues Write on this account only. To rotate it: Cloudflare dashboard → Manage Account → Account API Tokens → Roll, then update this secret and re-run the workflow. |
 
 Add the `CLOUDFLARE_ACCOUNT_ID` repository variable only if the master token can see more
 than one account.
@@ -376,18 +341,14 @@ pnpm install
 pnpm dev
 ```
 
-Then open `http://localhost:8787/` for the dashboard. Validation runs locally, but
-channels, publishing and subscribing call the real Queues API. To use them against your account, pass the account and a token:
-
-```sh
-pnpm wrangler dev --var ACCOUNT_ID:<account id> --var QUEUES_API_TOKEN:<token>
-```
+Then open `http://localhost:8787/` for the dashboard. Everything works locally:
+`wrangler dev` runs the hubs as local Durable Objects.
 
 | Command | What it does |
 |---|---|
 | `pnpm build` | Bundles the Worker without deploying (wrangler dry run) into `dist/` |
 | `pnpm test` | Unit tests (`test/unit/`); no network |
-| `pnpm test:e2e` | E2E tests (`test/e2e/`) against a running Worker; needs `E2E_BASE_URL`, `ACCOUNT_ID` and `QUEUES_API_TOKEN`, and creates and deletes a real queue |
+| `pnpm test:e2e` | E2E tests (`test/e2e/`) against a running Worker; needs `E2E_BASE_URL` |
 
 The `.ts` files are not compiled with TypeScript: wrangler bundles them, and Node 26
 strips types natively, which is also how the tests run.

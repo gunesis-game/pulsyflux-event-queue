@@ -13,7 +13,7 @@ export class ChannelsView extends EventTarget {
   /**
    * @param {HTMLElement} root
    * @param {import("./dom.js").Dom} dom
-   * @param {import("./schema-store.js").SchemaStore} store
+   * @param {import("./channel-store.js").ChannelStore} store this browser's channels
    */
   constructor(root, dom, store) {
     super();
@@ -49,7 +49,7 @@ export class ChannelsView extends EventTarget {
     const shown = this.#channels.filter((c) => c.channel_id.includes(this.#filter));
     if (shown.length === 0) {
       d.fill(this.#list, d.el("li", { class: "empty" },
-        this.#channels.length ? "No channel matches." : "No channels yet. Create one to start."));
+        this.#channels.length ? "No channel matches." : "No channels in this browser yet. Create one, or open a channel link."));
       return;
     }
     d.fill(this.#list, shown.map((c) => {

@@ -141,8 +141,8 @@ export class PublisherView extends EventTarget {
     const channel = this.#channel;
     try {
       const res = await this.#api.publish(channel.channel_id, data, this.#store.get(channel.channel_id));
-      if (res.status === 202) {
-        this.#meter.record(1);
+      if (res.status === 200) {
+        this.#meter.record(res.retried ? 2 : 1); // the publish; after a 428 also the hub's schema question
         this.dispatchEvent(new CustomEvent("published", { detail: { id: res.body.id } }));
       }
       return res;
@@ -165,7 +165,7 @@ export class PublisherView extends EventTarget {
     let last = null;
     for (let i = 0; i < count && !burst.signal.aborted; i++) {
       last = await this.#publish(this.#generator.valid(schema));
-      if (last.status === 202) accepted++;
+      if (last.status === 200) accepted++;
       else break;
       this.#note(`Burst: ${accepted}/${count} accepted`);
       if (every) await new Promise((r) => setTimeout(r, every));
@@ -174,7 +174,7 @@ export class PublisherView extends EventTarget {
       this.#burst = null;
       this.#ui.burstBtn.textContent = "Start burst";
     }
-    if (last && last.status !== 202) this.#show(last);
+    if (last && last.status !== 200) this.#show(last);
     else this.#note(`Burst done: ${accepted}/${count} accepted`);
   }
 
@@ -212,14 +212,15 @@ export class PublisherView extends EventTarget {
 
   #show(res) {
     const d = this.#dom;
-    const kind = res.status === 202 ? "good" : res.status === 0 ? "critical" : res.status >= 500 ? "critical" : "warning";
-    const words = { 202: "Queued", 404: "No such channel", 409: "Schema mismatch", 413: "Too large", 422: "Refused", 428: "Schema required", 500: "Service error" };
+    const kind = res.status === 200 ? "good" : res.status === 0 ? "critical" : res.status >= 500 ? "critical" : "warning";
+    const words = { 200: "Sent", 409: "Schema mismatch", 413: "Too large", 422: "Refused", 428: "Schema required", 500: "Service error" };
     d.fill(this.#ui.result,
       d.el("div", { class: "row wrap" },
         d.el("span", { class: `status status-${kind}` }, res.status ? `${res.status} ${words[res.status] ?? ""}` : "Not sent"),
         res.body?.id ? d.el("span", { class: "mono muted" }, `id ${res.body.id}`) : null,
+        res.status === 200 ? d.el("span", {}, `reached ${res.body.delivered} ${res.body.delivered === 1 ? "subscriber" : "subscribers"}`) : null,
         res.retried ? d.el("span", { class: "badge" }, "resent with schema after 428") : null,
-        res.body?.error && res.status !== 202 ? d.el("span", {}, res.body.error) : null),
+        res.body?.error && res.status !== 200 ? d.el("span", {}, res.body.error) : null),
       Array.isArray(res.body?.details) && res.body.details.length
         ? d.el("ul", { class: "errors" }, res.body.details.slice(0, 6).map((e) =>
           d.el("li", {}, d.el("code", {}, e.instanceLocation ?? ""), " ", e.error ?? JSON.stringify(e))))

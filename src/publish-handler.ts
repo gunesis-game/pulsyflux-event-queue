@@ -1,47 +1,41 @@
-import type { ChannelDirectory } from "./channel-directory.ts";
 import type { ChannelId } from "./channel-id.ts";
 import type { ChannelIdParser } from "./channel-id-parser.ts";
-import type { ChannelNotifier } from "./channel-notifier.ts";
+import type { HubClient } from "./hub-client.ts";
 import type { JsonBodyReader } from "./json-body-reader.ts";
-import type { QueueClient } from "./queue-client.ts";
 import type { SchemaHasher } from "./schema-hasher.ts";
 import type { SchemaRegistry } from "./schema-registry.ts";
 
 /**
- * POST /publish  { "channel_id": "...", "data": ... }
+ * POST /publish  { "channel_id": "...", "data": ... }  →  200 { "id", "delivered" }
  *
- * Validates `data` against the channel's schema, sends it to the channel's queue and
- * rings the channel's Notifier, which wakes the subscribers so they pull it.
- * If this Worker copy doesn't hold the schema it asks the channel's Notifier, which
- * asks the other copies' schema caches through their references. Only if none
- * answers does it reply 428: send the request again with "schema" added. Either way
- * the schema must hash to the value in channel_id.
+ * Validates `data` against the channel's schema and sends it through the channel's
+ * hub to every subscriber connected now; `delivered` says how many. Nothing is kept:
+ * with no subscriber connected the message reaches no one.
+ *
+ * If this Worker copy doesn't hold the schema it asks the channel's hub, which asks
+ * the other copies' schema caches through their references. Only if none answers
+ * does it reply 428: send the request again with "schema" added. Either way the
+ * schema must hash to the value in channel_id.
  */
 export class PublishHandler {
-  readonly #client: QueueClient;
-  readonly #directory: ChannelDirectory;
   readonly #registry: SchemaRegistry;
   readonly #hasher: SchemaHasher;
   readonly #parser: ChannelIdParser;
   readonly #reader: JsonBodyReader;
-  readonly #notifier: ChannelNotifier;
+  readonly #hub: HubClient;
 
   constructor(
-    client: QueueClient,
-    directory: ChannelDirectory,
     registry: SchemaRegistry,
     hasher: SchemaHasher,
     parser: ChannelIdParser,
     reader: JsonBodyReader,
-    notifier: ChannelNotifier,
+    hub: HubClient,
   ) {
-    this.#client = client;
-    this.#directory = directory;
     this.#registry = registry;
     this.#hasher = hasher;
     this.#parser = parser;
     this.#reader = reader;
-    this.#notifier = notifier;
+    this.#hub = hub;
   }
 
   async handle(req: Request): Promise<Response> {
@@ -60,26 +54,21 @@ export class PublishHandler {
       return Response.json({ error: "data does not match schema", details: errors }, { status: 422 });
     }
 
-    const queueId = await this.#directory.queueIdFor(this.#client, channelId);
-    if (!queueId) return Response.json({ error: "channel not found" }, { status: 404 });
-
     const event = {
       id: crypto.randomUUID(),
       channel_id: channelId.toString(),
       time: new Date().toISOString(),
       data: body.data,
     };
-    await this.#client.sendMessage(queueId, JSON.stringify(event));
-    // The message is queued either way; a failed ring only delays it to the next one.
-    await this.#notifier.ring(channelId.toString()).catch((err) => console.error("notify failed", err));
-    return Response.json({ queued: true, id: event.id }, { status: 202 });
+    const delivered = await this.#hub.publish(event.channel_id, event.id, JSON.stringify(event));
+    return Response.json({ id: event.id, delivered });
   }
 
   /** Makes sure the channel's schema is in memory; returns the error response if it can't be. */
   async #ensureSchema(channelId: ChannelId, schema: unknown): Promise<Response | null> {
     if (this.#registry.has(channelId.schemaHash)) return null;
     if (schema === undefined) {
-      const fetched = await this.#notifier.fetchSchema(channelId.toString()).catch((err) => {
+      const fetched = await this.#hub.fetchSchema(channelId.toString()).catch((err) => {
         console.error("schema lookup failed", err);
         return false;
       });

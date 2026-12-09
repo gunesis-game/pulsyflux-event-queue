@@ -1,7 +1,6 @@
 /**
- * The limits and quotas strip: queue count, today's Queue operations (estimated from
- * this browser), what one message costs with the running subscribers, and the fixed
- * limits as specs.
+ * The limits and quotas strip: today's hub requests (estimated from this browser),
+ * what one message costs with the running subscribers, and the fixed limits as specs.
  */
 export class LimitsView {
   #root;
@@ -27,44 +26,36 @@ export class LimitsView {
     d.fill(this.#root, d.el("div", { class: "tile tile-error" },
       d.el("div", { class: "tile-title" }, "Limits unavailable"),
       d.el("p", {}, message),
-      d.el("p", { class: "muted" }, "The service couldn't list the account's queues. Check ACCOUNT_ID and QUEUES_API_TOKEN.")));
+      d.el("p", { class: "muted" }, "The service didn't answer GET /limits.")));
   }
 
   /**
-   * @param {{ queues: { used: number, channels: number, max: number }, limits: Record<string, any> }} info
+   * @param {{ limits: Record<string, any> }} info
    * @param {{ today: number, pace: number, subscribers: number }} usage
    */
   render(info, usage) {
-    const { queues, limits: l } = info;
+    const l = info.limits;
     const d = this.#dom;
     const n = (v) => this.#number.format(v);
-    const quota = l.queue_operations_per_day;
-    // Every publish rings every subscriber and each pulls once: the first gets the
-    // message and acks it, the others pull nothing. Waiting costs nothing.
-    const subscribers = Math.max(usage.subscribers, 1);
-    const perMessage = 1 + subscribers + 1;
-    const batches = Math.max(Math.floor((l.subrequests_per_stream - 3) / 2), 0);
+    const quota = l.hub_requests_per_day;
+    // A publish is one request to the channel's hub, which sends it on to every
+    // subscriber for free. Waiting subscribers cost nothing.
+    const subscribers = usage.subscribers;
 
     d.fill(this.#root,
-      this.#tile("Queues in the account", n(queues.used), `/ ${n(queues.max)}`, queues.used / queues.max, 0.7,
-        `${n(queues.channels)} channel queues · ${n(queues.used - queues.channels)} other`),
-      this.#tile("Queue operations today", n(usage.today), `/ ${n(quota)}`, usage.today / quota, 0.7,
+      this.#tile("Hub requests today", n(usage.today), `/ ${n(quota)}`, usage.today / quota, 0.7,
         `estimated from this browser · pace ${n(usage.pace)}/day`),
-      this.#tile("Cost per message", n(perMessage), "ops", null, 0,
-        `1 write + ${subscribers} ${subscribers === 1 ? "pull" : "pulls"} + 1 ack · idle subscribers cost 0`),
-      this.#tile("Stream budget", n(l.subrequests_per_stream), "subrequests", null, 0,
-        `idle streams stay open; a busy one reconnects after ≈ ${batches} batches`),
-      this.#tile("Message size", `${Math.round(l.max_message_bytes / 1000)} KB`, "per message", null, 0,
-        `request body ≤ ${n(l.max_body_bytes)} B · unread kept ${l.message_retention_hours} h`),
+      this.#tile("Cost per message", "1", "request", null, 0,
+        `reaches ${n(subscribers)} ${subscribers === 1 ? "subscriber" : "subscribers"} · idle subscribers cost 0`),
+      this.#tile("Message size", `${Math.round(l.max_body_bytes / 1000)} KB`, "per request", null, 0,
+        `request body ≤ ${n(l.max_body_bytes)} B, schema included`),
       this.#tile("Channel name", n(l.max_channel_name_length), "chars", null, 0,
-        `queue ch-<name>-<hash> ≤ ${l.max_queue_name_length} chars`),
+        "channel_id is <name>-<schema hash>"),
       d.el("div", { class: "specs", "aria-label": "Delivery settings" },
-        this.#spec("batch", `${l.pull_batch_size} msgs`),
-        this.#spec("visibility", `${l.visibility_timeout_ms / 1000} s`),
-        this.#spec("wake", "Notifier ring"),
+        this.#spec("delivery", "every subscriber / msg"),
+        this.#spec("kept", "nothing"),
         this.#spec("heartbeat", `${l.heartbeat_interval_ms / 1000} s`),
-        this.#spec("schema", `draft ${l.schema_draft}`),
-        this.#spec("delivery", "one subscriber / msg")),
+        this.#spec("schema", `draft ${l.schema_draft}`)),
     );
   }
 

@@ -3,7 +3,7 @@ import { ChannelIdParser } from "../../src/channel-id-parser.ts";
 import { TestSuite } from "../support/test-suite.ts";
 
 class ChannelIdParserTest extends TestSuite {
-  readonly #parser = new ChannelIdParser("ch-", 32, 25);
+  readonly #parser = new ChannelIdParser(32, 25);
   readonly #hash = "0123456789abcdef0123456789abcdef";
 
   acceptsValidNames(): void {
@@ -29,16 +29,8 @@ class ChannelIdParserTest extends TestSuite {
     }
   }
 
-  queueNameFitsTheQueueLimit(): void {
-    const id = this.#parser.create("a".repeat(25), this.#hash);
-    assert.equal(id.queueName, `ch-${"a".repeat(25)}-${this.#hash}`);
-    assert.ok(id.queueName.length <= 63);
-  }
-
-  recognisesChannelQueuesOnly(): void {
-    assert.equal(this.#parser.fromQueueName(`ch-orders-${this.#hash}`)?.name, "orders");
-    assert.equal(this.#parser.fromQueueName(`other-orders-${this.#hash}`), null);
-    assert.equal(this.#parser.fromQueueName("ch-orders"), null);
+  printsAsNameDashHash(): void {
+    assert.equal(this.#parser.create("orders", this.#hash).toString(), `orders-${this.#hash}`);
   }
 }
 

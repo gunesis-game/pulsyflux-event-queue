@@ -1,10 +1,9 @@
 /**
- * Callbacks into Worker runs, by id, held in the Notifier's memory only: references
- * to channel creators' schema caches. A callback works only while the Worker run
- * that left it is alive; one that fails belongs to a run that is gone, so it is
- * removed.
+ * References to channel creators' schema caches, by id, held in the hub's memory
+ * only. A callback works only while the Worker run that left it is alive; one that
+ * fails belongs to a run that is gone, so it is removed.
  */
-export class ListenerList {
+export class SchemaHolders {
   readonly #callbacks = new Map<string, () => unknown>();
 
   get size(): number {
@@ -16,7 +15,7 @@ export class ListenerList {
     this.#callbacks.set(id, callback);
   }
 
-  /** Forgets a listener and releases its callback. */
+  /** Forgets a holder and releases its callback. */
   remove(id: string): void {
     const callback = this.#callbacks.get(id);
     if (!callback) return;

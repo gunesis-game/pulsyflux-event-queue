@@ -1,5 +1,5 @@
 /**
- * One schema question the Notifier sent to its subscribers' sockets. It settles
+ * One schema question the hub sent to its subscribers' sockets. It settles
  * with the first schema a socket answers, or with null once every socket answered
  * without one or the time is up.
  */

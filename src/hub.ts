@@ -1,31 +1,32 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env.ts";
-import { ListenerList } from "./listener-list.ts";
+import { SchemaHolders } from "./schema-holders.ts";
 import { SchemaQuestion } from "./schema-question.ts";
 
 /** A callback that arrives over RPC as a stub; dup() keeps it past the call. */
 type Callback = (() => unknown) & { dup(): () => unknown };
 
 /**
- * A channel's Notifier: one Durable Object per channel, named by its channel_id.
- * It stores nothing: no messages (they stay in the channel's queue), no schemas,
- * nothing on disk. It holds in memory only references to Worker runs:
+ * A channel's hub: one Durable Object per channel, named by its channel_id. Every
+ * publish to the channel passes through it to every subscriber, wherever they are
+ * connected. It stores nothing: a message is sent on and forgotten, schemas are
+ * never kept, nothing is written to disk. In memory it holds only references:
  *
- * - one hibernatable WebSocket per open SSE stream. A publish calls `notify()`,
- *   which sends `ring` down every socket. Between rings the Notifier hibernates:
- *   the sockets stay connected and no duration is billed.
+ * - one hibernatable WebSocket per open SSE stream. `publish()` sends the event down
+ *   every socket. Between publishes the hub hibernates: the sockets stay connected
+ *   and no duration is billed.
  * - callbacks into channel creators' schema caches, held for a short while after
- *   creating (`thisIsWhereIAm`). While one is held the Notifier can't hibernate.
+ *   creating (`thisIsWhereIAm`). While one is held the hub can't hibernate.
  *
  * A Worker copy that lacks the channel's schema asks `askForSchema()`: the
  * creators' callbacks first, then every socket, whose Worker copies answer from
- * their own caches. The schema passes through; the Notifier never keeps it.
+ * their own caches. The schema passes through; the hub never keeps it.
  *
  * The runtime constructs Durable Objects, so nothing can be injected: it creates
- * its own ListenerList and one SchemaQuestion per question.
+ * its own SchemaHolders and one SchemaQuestion per question.
  */
-export class Notifier extends DurableObject<Env> {
-  readonly #schemaSources = new ListenerList();
+export class Hub extends DurableObject<Env> {
+  readonly #holders = new SchemaHolders();
   readonly #questions = new Map<string, SchemaQuestion>();
   readonly #askTimeoutMs = 2_000;
 
@@ -37,24 +38,26 @@ export class Notifier extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
+  /** Sends one event to every subscriber; returns how many it reached. */
+  publish(id: string, event: string): number {
+    const text = JSON.stringify({ type: "event", id, event });
+    let reached = 0;
+    for (const ws of this.ctx.getWebSockets()) if (this.#send(ws, text)) reached++;
+    return reached;
+  }
+
   /** "Here I am": a channel creator leaves a reference to its schema cache. */
   thisIsWhereIAm(id: string, schemaSource: Callback): void {
-    this.#schemaSources.add(id, schemaSource.dup());
+    this.#holders.add(id, schemaSource.dup());
   }
 
   iAmGone(id: string): void {
-    this.#schemaSources.remove(id);
+    this.#holders.remove(id);
   }
 
   /** The channel's schema from any Worker copy that holds it, or null. */
   async askForSchema(): Promise<unknown> {
-    const held = await this.#schemaSources.firstAnswer();
-    return held ?? this.#askSockets();
-  }
-
-  /** Rings every subscriber's socket; returns how many were rung. */
-  notify(): number {
-    return this.#sendAll(JSON.stringify({ type: "ring" }));
+    return (await this.#holders.firstAnswer()) ?? this.#askSockets();
   }
 
   webSocketMessage(_ws: WebSocket, message: string | ArrayBuffer): void {
@@ -87,12 +90,6 @@ export class Notifier extends DurableObject<Env> {
     } finally {
       this.#questions.delete(id);
     }
-  }
-
-  #sendAll(text: string): number {
-    let sent = 0;
-    for (const ws of this.ctx.getWebSockets()) if (this.#send(ws, text)) sent++;
-    return sent;
   }
 
   /** Sends to one socket; false if it is gone (it then leaves getWebSockets on its own). */

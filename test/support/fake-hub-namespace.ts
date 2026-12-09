@@ -1,17 +1,18 @@
 import { FakeSocket } from "./fake-socket.ts";
 
 /**
- * Stands in for the NOTIFIER Durable Object namespace. `get()` returns this object
- * as the stub, so the Notifier's RPC methods and socket requests are recorded here
- * with the id used.
+ * Stands in for the HUB Durable Object namespace. `get()` returns this object as the
+ * stub, so the hub's RPC methods and socket requests are recorded here with the id
+ * used.
  */
-export class FakeNotifierNamespace {
+export class FakeHubNamespace {
   readonly calls: { id: string; method: string; args: unknown[] }[] = [];
   readonly sockets: FakeSocket[] = [];
-  listeners = 2;
+  /** How many subscribers a publish reaches. */
+  subscribers = 2;
   /** What another Worker copy's schema cache answers. */
   schemaAnswer: unknown = null;
-  /** Whether the Notifier accepts a socket. */
+  /** Whether the hub accepts a socket. */
   acceptSockets = true;
   #id = "";
 
@@ -32,6 +33,11 @@ export class FakeNotifierNamespace {
     return { status: 101, webSocket: socket };
   }
 
+  async publish(id: string, event: string): Promise<number> {
+    this.#record("publish", id, event);
+    return this.subscribers;
+  }
+
   async thisIsWhereIAm(id: string, schemaSource: () => unknown): Promise<void> {
     this.#record("thisIsWhereIAm", id, schemaSource);
   }
@@ -43,11 +49,6 @@ export class FakeNotifierNamespace {
 
   async iAmGone(id: string): Promise<void> {
     this.#record("iAmGone", id);
-  }
-
-  async notify(): Promise<number> {
-    this.#record("notify");
-    return this.listeners;
   }
 
   #record(method: string, ...args: unknown[]): void {

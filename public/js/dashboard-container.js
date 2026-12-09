@@ -1,19 +1,19 @@
 import { ApiClient } from "./api-client.js";
 import { BusMapView } from "./bus-map-view.js";
+import { ChannelStore } from "./channel-store.js";
 import { ChannelsView } from "./channels-view.js";
 import { DashboardApp } from "./dashboard-app.js";
 import { Dom } from "./dom.js";
 import { EventLogView } from "./event-log-view.js";
 import { JsonHighlighter } from "./json-highlighter.js";
 import { LimitsView } from "./limits-view.js";
-import { OpsMeter } from "./ops-meter.js";
 import { PublisherView } from "./publisher-view.js";
+import { RequestMeter } from "./request-meter.js";
 import { SampleGenerator } from "./sample-generator.js";
 import { SchemaFieldFactory } from "./schema-field-factory.js";
 import { SchemaHasher } from "./schema-hasher.js";
 import { SchemaImporter } from "./schema-importer.js";
 import { SchemaMakerView } from "./schema-maker-view.js";
-import { SchemaStore } from "./schema-store.js";
 import { SchemaTemplates } from "./schema-templates.js";
 import { SubscriberFactory } from "./subscriber-factory.js";
 import { SubscribersView } from "./subscribers-view.js";
@@ -34,8 +34,8 @@ export class DashboardContainer {
     const dom = new Dom(doc);
     const fetchFn = (...args) => w.fetch(...args);
     const api = new ApiClient(w.location.origin, fetchFn);
-    const store = new SchemaStore(w.localStorage, "messagebus.schemas");
-    const meter = new OpsMeter(w.localStorage, () => Date.now(), "messagebus.ops.");
+    const store = new ChannelStore(w.localStorage, "messagebus.schemas", 32); // existing key: keeps what browsers saved
+    const meter = new RequestMeter(w.localStorage, () => Date.now(), "messagebus.hub-requests.");
     const hasher = new SchemaHasher(32, w.crypto.subtle);
     const generator = new SampleGenerator(Math.random, () => w.crypto.randomUUID());
     const highlighter = new JsonHighlighter(dom);
@@ -54,6 +54,6 @@ export class DashboardContainer {
       maker: new SchemaMakerView(dom.byId("maker"), dom, factory, new SchemaImporter(factory), new SchemaTemplates(),
         hasher, generator, highlighter, api, store, toaster),
     };
-    return new DashboardApp(api, meter, new SubscriberFactory(api, fetchFn, meter, 3_000), views, w, maxSubscribers);
+    return new DashboardApp(api, store, meter, new SubscriberFactory(api, fetchFn, meter, 3_000), views, w, maxSubscribers);
   }
 }

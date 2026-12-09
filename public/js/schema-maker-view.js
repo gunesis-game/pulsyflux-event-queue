@@ -21,8 +21,6 @@ export class SchemaMakerView extends EventTarget {
   #open = new Set(); // ids of fields with their options shown
   #tab = "schema";
   #maxName = 25;
-  #maxQueueName = 63;
-  #queuePrefix = "ch-";
   #hashLength = 32;
   #previewSeq = 0;
   #ui = {};
@@ -55,7 +53,6 @@ export class SchemaMakerView extends EventTarget {
 
   setLimits(limits) {
     this.#maxName = limits.max_channel_name_length;
-    this.#maxQueueName = limits.max_queue_name_length;
   }
 
   open() {
@@ -95,8 +92,8 @@ export class SchemaMakerView extends EventTarget {
     ui.editToggle = d.el("button", { class: "btn btn-ghost btn-small", onclick: () => this.#toggleRaw() }, "Edit as JSON");
     ui.reroll = d.el("button", { class: "btn btn-ghost btn-small", hidden: true, onclick: () => this.#refresh() }, "🎲 Another");
     ui.channelId = d.el("div", { class: "channel-id mono" });
-    ui.queueMeter = d.el("div", { class: "meter meter-thin", role: "meter", "aria-label": "Queue name length" }, d.el("div", { class: "meter-fill status-bg-good" }));
-    ui.queueText = d.el("span", { class: "mono muted" });
+    ui.nameMeter = d.el("div", { class: "meter meter-thin", role: "meter", "aria-label": "Channel name length" }, d.el("div", { class: "meter-fill status-bg-good" }));
+    ui.nameText = d.el("span", { class: "mono muted" });
     ui.schemaSize = d.el("span", { class: "muted" });
     ui.error = d.el("div", { class: "form-error", role: "alert" });
     ui.create = d.el("button", { class: "btn btn-primary", onclick: () => this.#create() }, "Create channel");
@@ -106,7 +103,7 @@ export class SchemaMakerView extends EventTarget {
         d.el("header", { class: "maker-head" },
           d.el("div", {},
             d.el("h2", {}, "New channel"),
-            d.el("p", { class: "muted" }, "A channel is one queue bound to one JSON Schema. Every message is checked against it.")),
+            d.el("p", { class: "muted" }, "A channel is a name bound to one JSON Schema. Every message is checked against it and goes to every subscriber connected at the time.")),
           d.el("button", { class: "btn btn-icon", type: "button", "aria-label": "Close", onclick: () => this.#dialog.close() }, "✕")),
         d.el("div", { class: "maker-body" },
           d.el("section", { class: "maker-left" },
@@ -123,7 +120,7 @@ export class SchemaMakerView extends EventTarget {
             d.el("div", { class: "id-card" },
               d.el("div", { class: "field-label" }, "channel_id"),
               ui.channelId,
-              d.el("div", { class: "size-row" }, ui.queueMeter, ui.queueText),
+              d.el("div", { class: "size-row" }, ui.nameMeter, ui.nameText),
               ui.schemaSize))),
         d.el("footer", { class: "maker-foot" }, ui.error,
           d.el("button", { class: "btn btn-ghost", type: "button", onclick: () => this.#dialog.close() }, "Cancel"),
@@ -369,11 +366,10 @@ export class SchemaMakerView extends EventTarget {
     if (seq !== this.#previewSeq) return;
     const shownName = name || "name";
     d.fill(ui.channelId, d.el("span", { class: nameProblem ? "muted" : "" }, shownName), d.el("span", { class: "muted" }, "-"), d.el("span", { class: "accent" }, hash));
-    const queueLength = this.#queuePrefix.length + shownName.length + 1 + this.#hashLength;
-    const ratio = queueLength / this.#maxQueueName;
-    ui.queueMeter.firstChild.className = `meter-fill status-bg-${ratio > 1 ? "critical" : ratio > 0.9 ? "warning" : "good"}`;
-    ui.queueMeter.firstChild.style.width = `${Math.min(ratio, 1) * 100}%`;
-    ui.queueText.textContent = `queue name ${queueLength}/${this.#maxQueueName} chars`;
+    const ratio = name.length / this.#maxName;
+    ui.nameMeter.firstChild.className = `meter-fill status-bg-${ratio > 1 ? "critical" : ratio > 0.9 ? "warning" : "good"}`;
+    ui.nameMeter.firstChild.style.width = `${Math.min(ratio, 1) * 100}%`;
+    ui.nameText.textContent = `name ${name.length}/${this.#maxName} chars`;
     ui.create.disabled = Boolean(nameProblem);
   }
 
@@ -418,8 +414,7 @@ export class SchemaMakerView extends EventTarget {
         this.#dialog.close();
         this.dispatchEvent(new CustomEvent("created", { detail: { channelId: res.body.channel_id } }));
       } else {
-        const why = { 409: "That name is already in use.", 503: "The new queue didn't get ready in time; try again.", 507: "The account's queue limit is reached." }[res.status];
-        ui.error.textContent = `${res.status}: ${why ?? res.body.error ?? "could not create the channel"}`;
+        ui.error.textContent = `${res.status}: ${res.body.error ?? "could not create the channel"}`;
       }
     } catch (err) {
       ui.error.textContent = `Network error: ${err.message}`;

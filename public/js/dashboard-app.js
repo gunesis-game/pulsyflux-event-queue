@@ -1,9 +1,11 @@
 /**
  * The dashboard: keeps the selected channel, its simulated subscribers and the
- * service's limits, and connects the views to each other.
+ * service's limits, and connects the views to each other. The channel list is
+ * this browser's own (ChannelStore): the service keeps no list of channels.
  */
 export class DashboardApp {
   #api;
+  #store;
   #meter;
   #subscriberFactory;
   #views;
@@ -19,8 +21,9 @@ export class DashboardApp {
   /**
    * @param {{ limits, channels, publisher, subscribers, log, map, maker }} views
    */
-  constructor(api, meter, subscriberFactory, views, win, maxSubscribers) {
+  constructor(api, store, meter, subscriberFactory, views, win, maxSubscribers) {
     this.#api = api;
+    this.#store = store;
     this.#meter = meter;
     this.#subscriberFactory = subscriberFactory;
     this.#views = views;
@@ -33,20 +36,21 @@ export class DashboardApp {
     v.channels.addEventListener("select", (e) => this.#select(e.detail.channel));
     v.channels.addEventListener("create", () => v.maker.open());
     v.maker.addEventListener("created", (e) => this.#created(e.detail.channelId));
-    v.publisher.addEventListener("published", (e) => v.map.published(e.detail.id));
-    v.publisher.addEventListener("schemasaved", () => this.#renderChannels());
+    v.publisher.addEventListener("published", () => v.map.published());
+    v.publisher.addEventListener("schemasaved", () => this.#loadChannels());
     v.subscribers.addEventListener("add", (e) => this.#addSubscribers(e.detail.count));
     v.subscribers.addEventListener("remove", (e) => this.#removeSubscriber(e.detail.slot));
     v.subscribers.addEventListener("stopall", () => this.#stopAll());
     this.#meter.addEventListener("change", () => this.#queueRender());
     this.#window.addEventListener("pagehide", () => this.#stopAll());
     this.#window.addEventListener("hashchange", () => this.#selectFromHash());
-    // No network polling: limits reload only when a channel is created. This timer
+    // No network polling: limits load once. This timer
     // only redraws the local pace figure as the last minute rolls on.
     this.#window.setInterval(() => this.#queueRender(), 5_000);
 
     v.subscribers.render([], false);
-    await Promise.all([this.#loadLimits(), this.#loadChannels()]);
+    this.#loadChannels();
+    await this.#loadLimits();
     this.#selectFromHash();
   }
 
@@ -61,17 +65,17 @@ export class DashboardApp {
     }
   }
 
-  async #loadChannels() {
-    try {
-      this.#channels = await this.#api.channels();
-      this.#renderChannels();
-    } catch (err) {
-      this.#views.channels.showError(`Couldn't list channels: ${err.message}`);
-    }
+  #loadChannels() {
+    this.#channels = this.#store.channels();
+    this.#renderChannels();
   }
 
   #selectFromHash() {
     const id = decodeURIComponent(this.#window.location.hash.slice(1));
+    if (id) {
+      this.#store.add(id); // a channel opened by link joins this browser's list
+      this.#loadChannels();
+    }
     const channel = this.#channels.find((c) => c.channel_id === id);
     if (channel && channel.channel_id !== this.#channel?.channel_id) this.#select(channel);
   }
@@ -81,15 +85,15 @@ export class DashboardApp {
     this.#stopAll();
     this.#channel = channel;
     this.#window.history.replaceState(null, "", `#${channel.channel_id}`);
-    this.#views.map.reset(`ch-${channel.channel_id}`);
+    this.#views.map.reset(channel.channel_id);
     this.#views.publisher.setChannel(channel);
     this.#views.log.clear();
     this.#renderChannels();
     this.#renderSubscribers();
   }
 
-  async #created(channelId) {
-    await Promise.all([this.#loadChannels(), this.#loadLimits()]);
+  #created(channelId) {
+    this.#loadChannels();
     const channel = this.#channels.find((c) => c.channel_id === channelId);
     if (channel) this.#select(channel);
   }
@@ -100,10 +104,10 @@ export class DashboardApp {
       const used = new Set(this.#subscribers.map((s) => s.slot));
       const slot = [...Array(this.#maxSubscribers).keys()].find((i) => !used.has(i));
       if (slot === undefined) break;
-      const sub = this.#subscriberFactory.create(slot, this.#channel.channel_id, this.#info.limits.subrequests_per_stream);
+      const sub = this.#subscriberFactory.create(slot, this.#channel.channel_id);
       sub.addEventListener("change", () => this.#queueRender());
       sub.addEventListener("delivery", (e) => {
-        this.#views.map.delivered(e.detail.event.id, sub);
+        this.#views.map.delivered(sub);
         this.#views.log.add(e.detail.event, sub);
       });
       this.#subscribers.push(sub);

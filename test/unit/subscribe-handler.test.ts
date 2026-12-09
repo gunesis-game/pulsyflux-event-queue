@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import type { ChannelNotifier } from "../../src/channel-notifier.ts";
-import type { QueueClient } from "../../src/queue-client.ts";
+import type { HubClient } from "../../src/hub-client.ts";
 import { SubscribeHandler } from "../../src/subscribe-handler.ts";
 import { SubscriptionFactory } from "../../src/subscription-factory.ts";
 import { Fixtures } from "../support/fixtures.ts";
@@ -8,44 +7,31 @@ import { TestSuite } from "../support/test-suite.ts";
 
 class SubscribeHandlerTest extends TestSuite {
   #handler(f: Fixtures): SubscribeHandler {
-    const client = f.client as unknown as QueueClient;
-    const subscriptions = new SubscriptionFactory(client, f.notifier as unknown as ChannelNotifier, {
-      maxSubrequests: 5, heartbeatMs: 10_000, batchSize: 10, visibilityTimeoutMs: 30_000, reconnectMs: 1_000,
-    });
-    return new SubscribeHandler(client, f.directory, f.parser, subscriptions);
+    return new SubscribeHandler(f.parser, new SubscriptionFactory(f.hub as unknown as HubClient, 10_000, 1_000));
   }
 
-  #ctx(tasks: Promise<unknown>[]): ExecutionContext {
-    return { waitUntil: (p: Promise<unknown>) => tasks.push(p), passThroughOnException() {} } as unknown as ExecutionContext;
-  }
-
-  async streamsAnExistingChannel(): Promise<void> {
+  async streamsTheChannelsEvents(): Promise<void> {
     const f = new Fixtures();
-    const hash = await f.schemaHash();
-    f.client.queues = [{ queue_id: "q1", queue_name: `ch-orders-${hash}` }];
-    f.client.pulls = [[{ id: "m1", lease_id: "l1", body: '{"id":"e1"}' }]];
+    const channelId = `orders-${await f.schemaHash()}`;
     const tasks: Promise<unknown>[] = [];
-    const res = await this.#handler(f).handle(new Request(`http://t/subscribe?channel_id=orders-${hash}`), this.#ctx(tasks));
+    const ctx = { waitUntil: (p: Promise<unknown>) => tasks.push(p), passThroughOnException() {} } as unknown as ExecutionContext;
+    const res = this.#handler(f).handle(new Request(`http://t/subscribe?channel_id=${channelId}`), ctx);
     assert.equal(res.headers.get("Content-Type"), "text/event-stream");
-    const [text] = await Promise.all([res.text(), ...tasks]);
+    const body = res.text(); // read while it streams: a write waits for its reader
+    while (f.hub.subscribers.size === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+    await f.hub.publish(channelId, "e1", '{"id":"e1"}');
+    f.hub.dropAll();
+    const [text] = await Promise.all([body, ...tasks]);
     assert.match(text as string, /id: e1\ndata: \{"id":"e1"\}/);
-    assert.equal(f.client.callsTo("pullMessages")[0][0], "q1");
-    assert.deepEqual(f.notifier.callsTo("listen").map(([channel]) => channel), [`orders-${hash}`]);
+    assert.deepEqual(f.hub.callsTo("join").map(([channel]) => channel), [channelId]);
   }
 
   async rejectsAnInvalidChannelId(): Promise<void> {
     const f = new Fixtures();
-    const res = await this.#handler(f).handle(new Request("http://t/subscribe?channel_id=x"), this.#ctx([]));
+    const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
+    const res = this.#handler(f).handle(new Request("http://t/subscribe?channel_id=x"), ctx);
     assert.equal(res.status, 422);
-  }
-
-  async returns404ForAnUnknownChannel(): Promise<void> {
-    const f = new Fixtures();
-    const res = await this.#handler(f).handle(
-      new Request(`http://t/subscribe?channel_id=orders-${"a".repeat(32)}`),
-      this.#ctx([]),
-    );
-    assert.equal(res.status, 404);
+    assert.equal(f.hub.calls.length, 0);
   }
 }
 

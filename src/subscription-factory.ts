@@ -1,27 +1,24 @@
-import type { ChannelNotifier } from "./channel-notifier.ts";
-import { Doorbell } from "./doorbell.ts";
-import type { QueueClient } from "./queue-client.ts";
+import type { HubClient } from "./hub-client.ts";
 import { SseStream } from "./sse-stream.ts";
 import { Subscription } from "./subscription.ts";
-import type { SubscriptionSettings } from "./subscription-settings.ts";
 
-/** Creates a Subscription, with its own SSE stream and doorbell, for each subscriber. */
+/** Creates a Subscription, with its own SSE stream, for each subscriber. */
 export class SubscriptionFactory {
-  readonly #client: QueueClient;
-  readonly #notifier: ChannelNotifier;
-  readonly #settings: SubscriptionSettings;
+  readonly #hub: HubClient;
+  readonly #heartbeatMs: number;
+  readonly #reconnectMs: number;
 
-  constructor(client: QueueClient, notifier: ChannelNotifier, settings: SubscriptionSettings) {
-    this.#client = client;
-    this.#notifier = notifier;
-    this.#settings = settings;
+  /**
+   * @param heartbeatMs how long an idle stream waits before writing a `: ping` comment
+   * @param reconnectMs EventSource reconnect delay sent to the client
+   */
+  constructor(hub: HubClient, heartbeatMs: number, reconnectMs: number) {
+    this.#hub = hub;
+    this.#heartbeatMs = heartbeatMs;
+    this.#reconnectMs = reconnectMs;
   }
 
-  /** @param subrequestsUsed subrequests this request already made (e.g. a queue lookup) */
-  create(channelId: string, queueId: string, signal: AbortSignal, subrequestsUsed: number): Subscription {
-    return new Subscription(
-      this.#client, this.#notifier, channelId, queueId, new SseStream(), new Doorbell(), signal, this.#settings,
-      subrequestsUsed,
-    );
+  create(channelId: string, signal: AbortSignal): Subscription {
+    return new Subscription(this.#hub, channelId, new SseStream(), signal, this.#heartbeatMs, this.#reconnectMs);
   }
 }

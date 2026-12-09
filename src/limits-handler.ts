@@ -1,28 +1,14 @@
-import type { ChannelIdParser } from "./channel-id-parser.ts";
-import type { QueueClient } from "./queue-client.ts";
 import type { ServiceLimits } from "./service-limits.ts";
 
-/**
- * GET /limits — the service's limits and quotas, and how many queues the account
- * holds now (`queues.used`, all queues; `queues.channels`, channel queues only).
- */
+/** GET /limits — the limits and quotas the service runs under: `{ "limits": { ... } }`. Costs no subrequest. */
 export class LimitsHandler {
-  readonly #client: QueueClient;
-  readonly #parser: ChannelIdParser;
   readonly #limits: ServiceLimits;
 
-  constructor(client: QueueClient, parser: ChannelIdParser, limits: ServiceLimits) {
-    this.#client = client;
-    this.#parser = parser;
+  constructor(limits: ServiceLimits) {
     this.#limits = limits;
   }
 
-  async handle(): Promise<Response> {
-    const queues = await this.#client.listQueues();
-    const channels = queues.filter((q) => this.#parser.fromQueueName(q.queue_name)).length;
-    return Response.json({
-      queues: { used: queues.length, channels, max: this.#limits.max_queues },
-      limits: this.#limits,
-    });
+  handle(): Response {
+    return Response.json({ limits: this.#limits });
   }
 }

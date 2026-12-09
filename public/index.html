@@ -19,7 +19,7 @@
       </svg>
       <span class="brand-name">message<b>bus</b></span>
     </a>
-    <p class="tagline">Publish/subscribe on Cloudflare Queues: one queue per channel, one schema per queue.</p>
+    <p class="tagline">Publish/subscribe on Cloudflare Durable Objects: one hub per channel, one schema per channel, every message to every subscriber.</p>
     <nav class="top-links" aria-label="API">
       <code>POST /channels</code><code>POST /publish</code><code>GET /subscribe</code>
     </nav>
@@ -38,11 +38,11 @@
           <div class="panel-head">
             <h2>Live map</h2>
             <div class="legend" aria-hidden="true">
-              <span><i class="dot-key dot-key-pending"></i>waiting in queue</span>
+              <span><i class="dot-key dot-key-pending"></i>on its way to the hub</span>
               <span><i class="dot-key dot-key-sub"></i>delivered, in the subscriber's colour</span>
             </div>
           </div>
-          <svg id="map" class="map" role="img" aria-label="Messages flowing from the publisher through the queue to subscribers"></svg>
+          <svg id="map" class="map" role="img" aria-label="Messages flowing from the publisher through the channel's hub to every subscriber"></svg>
         </section>
         <section id="publisher" class="panel" aria-label="Publish"></section>
       </div>

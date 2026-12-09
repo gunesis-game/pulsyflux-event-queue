@@ -15,14 +15,9 @@ export class ApiClient {
     this.#fetch = fetchFn;
   }
 
-  /** `{ queues: { used, channels, max }, limits: {...} }` */
+  /** `{ limits: {...} }` */
   limits() {
     return this.#json("GET", "/limits");
-  }
-
-  /** `[{ channel_id, name, schema_hash }]` */
-  async channels() {
-    return (await this.#json("GET", "/channels")).channels;
   }
 
   createChannel(name, schema) {

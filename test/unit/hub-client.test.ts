@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { ChannelNotifier } from "../../src/channel-notifier.ts";
+import { HubClient } from "../../src/hub-client.ts";
 import { Fixtures } from "../support/fixtures.ts";
-import { FakeNotifierNamespace } from "../support/fake-notifier-namespace.ts";
+import { FakeHubNamespace } from "../support/fake-hub-namespace.ts";
 import { TestSuite } from "../support/test-suite.ts";
 
-class ChannelNotifierTest extends TestSuite {
-  #notifier(f: Fixtures, namespace: FakeNotifierNamespace): ChannelNotifier {
-    return new ChannelNotifier(
-      namespace as unknown as ConstructorParameters<typeof ChannelNotifier>[0], f.registry, f.hasher, f.parser,
+class HubClientTest extends TestSuite {
+  #hub(f: Fixtures, namespace: FakeHubNamespace): HubClient {
+    return new HubClient(
+      namespace as unknown as ConstructorParameters<typeof HubClient>[0], f.registry, f.hasher, f.parser,
     );
   }
 
@@ -19,12 +19,12 @@ class ChannelNotifierTest extends TestSuite {
     f.registry.register(await f.schemaHash(), f.schema);
   }
 
-  async listensOverASocketToTheChannelsOwnNotifier(): Promise<void> {
+  async joinsOverASocketToTheChannelsOwnHub(): Promise<void> {
     const f = new Fixtures();
-    const namespace = new FakeNotifierNamespace();
+    const namespace = new FakeHubNamespace();
     const channelId = await this.#channelId(f);
     await this.#holdSchema(f);
-    const socket = await this.#notifier(f, namespace).listen(channelId, () => {}, () => {});
+    const socket = await this.#hub(f, namespace).join(channelId, () => {}, () => {});
     const [call] = namespace.calls;
     assert.equal(call.id, `id:${channelId}`);
     assert.equal(call.method, "fetch");
@@ -33,20 +33,21 @@ class ChannelNotifierTest extends TestSuite {
     assert.equal(namespace.sockets[0].accepted, true);
   }
 
-  async ringsTheDoorbellWhenTheNotifierRings(): Promise<void> {
+  async passesEachEventItIsSent(): Promise<void> {
     const f = new Fixtures();
-    const namespace = new FakeNotifierNamespace();
-    let rung = 0;
-    await this.#notifier(f, namespace).listen(await this.#channelId(f), () => rung++, () => {});
-    namespace.sockets[0].receive(JSON.stringify({ type: "ring" }));
+    const namespace = new FakeHubNamespace();
+    const events: [string, string][] = [];
+    await this.#hub(f, namespace).join(await this.#channelId(f), (id, event) => events.push([id, event]), () => {});
+    namespace.sockets[0].receive(JSON.stringify({ type: "event", id: "e1", event: "{}" }));
+    namespace.sockets[0].receive(JSON.stringify({ type: "event", id: "e2" }));
     namespace.sockets[0].receive("not json");
-    assert.equal(rung, 1);
+    assert.deepEqual(events, [["e1", "{}"]]);
   }
 
   async answersSchemaQuestionsFromItsOwnCache(): Promise<void> {
     const f = new Fixtures();
-    const namespace = new FakeNotifierNamespace();
-    await this.#notifier(f, namespace).listen(await this.#channelId(f), () => {}, () => {});
+    const namespace = new FakeHubNamespace();
+    await this.#hub(f, namespace).join(await this.#channelId(f), () => {}, () => {});
     const socket = namespace.sockets[0];
     socket.receive(JSON.stringify({ type: "ask", id: "q1" }));
     await this.#holdSchema(f);
@@ -59,88 +60,88 @@ class ChannelNotifierTest extends TestSuite {
 
   async reportsWhenTheSocketCloses(): Promise<void> {
     const f = new Fixtures();
-    const namespace = new FakeNotifierNamespace();
+    const namespace = new FakeHubNamespace();
     let closed = false;
-    await this.#notifier(f, namespace).listen(await this.#channelId(f), () => {}, () => (closed = true));
+    await this.#hub(f, namespace).join(await this.#channelId(f), () => {}, () => (closed = true));
     namespace.sockets[0].drop();
     assert.equal(closed, true);
   }
 
-  async failsWhenTheNotifierRefusesASocket(): Promise<void> {
+  async failsWhenTheHubRefusesASocket(): Promise<void> {
     const f = new Fixtures();
-    const namespace = new FakeNotifierNamespace();
+    const namespace = new FakeHubNamespace();
     namespace.acceptSockets = false;
-    await assert.rejects(this.#notifier(f, namespace).listen(await this.#channelId(f), () => {}, () => {}), /426/);
+    await assert.rejects(this.#hub(f, namespace).join(await this.#channelId(f), () => {}, () => {}), /426/);
   }
 
   async asksForTheSchemaOnlyWhenItLacksIt(): Promise<void> {
     const f = new Fixtures();
-    const namespace = new FakeNotifierNamespace();
+    const namespace = new FakeHubNamespace();
     const channelId = await this.#channelId(f);
-    const notifier = this.#notifier(f, namespace);
-    await notifier.listen(channelId, () => {}, () => {});
+    const hub = this.#hub(f, namespace);
+    await hub.join(channelId, () => {}, () => {});
     await this.#holdSchema(f);
-    await notifier.listen(channelId, () => {}, () => {});
+    await hub.join(channelId, () => {}, () => {});
     assert.deepEqual(namespace.calls.map((c) => c.method), ["fetch", "askForSchema", "fetch"]);
   }
 
-  async adoptsTheSchemaAnotherCopyHoldsWhenListening(): Promise<void> {
+  async adoptsTheSchemaAnotherCopyHoldsWhenJoining(): Promise<void> {
     const f = new Fixtures();
-    const namespace = new FakeNotifierNamespace();
+    const namespace = new FakeHubNamespace();
     namespace.schemaAnswer = f.schema;
-    await this.#notifier(f, namespace).listen(await this.#channelId(f), () => {}, () => {});
+    await this.#hub(f, namespace).join(await this.#channelId(f), () => {}, () => {});
     assert.ok(f.registry.has(await f.schemaHash()));
   }
 
   async leavingClosesTheSocket(): Promise<void> {
     const f = new Fixtures();
-    const namespace = new FakeNotifierNamespace();
-    const notifier = this.#notifier(f, namespace);
-    const socket = await notifier.listen(await this.#channelId(f), () => {}, () => {});
-    notifier.leave(socket);
+    const namespace = new FakeHubNamespace();
+    const hub = this.#hub(f, namespace);
+    const socket = await hub.join(await this.#channelId(f), () => {}, () => {});
+    hub.leave(socket);
     assert.deepEqual(namespace.sockets[0].closed, { code: 1000, reason: "subscriber left" });
   }
 
   async fetchesTheSchemaFromAnotherCopy(): Promise<void> {
     const f = new Fixtures();
-    const namespace = new FakeNotifierNamespace();
+    const namespace = new FakeHubNamespace();
     namespace.schemaAnswer = f.schema;
-    assert.equal(await this.#notifier(f, namespace).fetchSchema(await this.#channelId(f)), true);
+    assert.equal(await this.#hub(f, namespace).fetchSchema(await this.#channelId(f)), true);
     assert.ok(f.registry.has(await f.schemaHash()));
     assert.deepEqual(namespace.calls.map((c) => c.method), ["askForSchema"]);
   }
 
   async refusesASchemaThatDoesNotMatchTheChannel(): Promise<void> {
     const f = new Fixtures();
-    const namespace = new FakeNotifierNamespace();
+    const namespace = new FakeHubNamespace();
     namespace.schemaAnswer = { type: "string" };
-    assert.equal(await this.#notifier(f, namespace).fetchSchema(await this.#channelId(f)), false);
+    assert.equal(await this.#hub(f, namespace).fetchSchema(await this.#channelId(f)), false);
     assert.equal(f.registry.has(await f.schemaHash()), false);
   }
 
   async reportsNoSchemaWhenNoCopyHoldsIt(): Promise<void> {
     const f = new Fixtures();
-    assert.equal(await this.#notifier(f, new FakeNotifierNamespace()).fetchSchema(await this.#channelId(f)), false);
+    assert.equal(await this.#hub(f, new FakeHubNamespace()).fetchSchema(await this.#channelId(f)), false);
   }
 
   async offersAReferenceToItsSchemaCacheThenLeaves(): Promise<void> {
     const f = new Fixtures();
-    const namespace = new FakeNotifierNamespace();
+    const namespace = new FakeHubNamespace();
     const channelId = await this.#channelId(f);
     await this.#holdSchema(f);
-    await this.#notifier(f, namespace).offerSchema(channelId, 0);
+    await this.#hub(f, namespace).offerSchema(channelId, 0);
     const [here, gone] = namespace.calls;
     assert.equal(here.method, "thisIsWhereIAm");
     assert.deepEqual((here.args[1] as () => unknown)(), f.schema);
     assert.deepEqual(gone, { id: `id:${channelId}`, method: "iAmGone", args: [here.args[0]] });
   }
 
-  async ringsAndReportsHowManyListened(): Promise<void> {
+  async publishesAndReportsHowManyItReached(): Promise<void> {
     const f = new Fixtures();
-    const namespace = new FakeNotifierNamespace();
-    assert.equal(await this.#notifier(f, namespace).ring("orders-abc"), 2);
-    assert.deepEqual(namespace.calls, [{ id: "id:orders-abc", method: "notify", args: [] }]);
+    const namespace = new FakeHubNamespace();
+    assert.equal(await this.#hub(f, namespace).publish("orders-abc", "e1", "{}"), 2);
+    assert.deepEqual(namespace.calls, [{ id: "id:orders-abc", method: "publish", args: ["e1", "{}"] }]);
   }
 }
 
-new ChannelNotifierTest().register();
+new HubClientTest().register();

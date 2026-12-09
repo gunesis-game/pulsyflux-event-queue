@@ -1,6 +1,5 @@
 import type { CreateChannelHandler } from "./create-channel-handler.ts";
 import type { LimitsHandler } from "./limits-handler.ts";
-import type { ListChannelsHandler } from "./list-channels-handler.ts";
 import type { PublishHandler } from "./publish-handler.ts";
 import type { SubscribeHandler } from "./subscribe-handler.ts";
 
@@ -10,7 +9,6 @@ import type { SubscribeHandler } from "./subscribe-handler.ts";
  */
 export class Router {
   readonly #createChannel: CreateChannelHandler;
-  readonly #listChannels: ListChannelsHandler;
   readonly #limits: LimitsHandler;
   readonly #publish: PublishHandler;
   readonly #subscribe: SubscribeHandler;
@@ -18,14 +16,12 @@ export class Router {
 
   constructor(
     createChannel: CreateChannelHandler,
-    listChannels: ListChannelsHandler,
     limits: LimitsHandler,
     publish: PublishHandler,
     subscribe: SubscribeHandler,
     cors: Record<string, string>,
   ) {
     this.#createChannel = createChannel;
-    this.#listChannels = listChannels;
     this.#limits = limits;
     this.#publish = publish;
     this.#subscribe = subscribe;
@@ -52,8 +48,6 @@ export class Router {
     switch (route) {
       case "POST /channels":
         return this.#createChannel.handle(req, ctx);
-      case "GET /channels":
-        return this.#listChannels.handle();
       case "GET /limits":
         return this.#limits.handle();
       case "POST /publish":
