@@ -81,6 +81,13 @@ The service must cost nothing. These rules outrank convenience, speed and featur
   list". The workflow creates that list and policy only if missing and never edits
   them: who may sign in is managed in Cloudflare. Never add an allow list, email check
   against a list, or user store to this code.
+- **The API reference at `/docs` is public; everything else needs a sign-in.** The
+  workflow keeps a second Access application on `messagebus.gunesis.net/docs`, more
+  specific than the host's so it takes precedence there, whose one reusable policy
+  ("messagebus public docs") bypasses Access for everyone. So everything the reference
+  page loads lives in `public/docs/` (its page, script, styles, `openapi.json`,
+  Swagger UI), and nothing else goes there: whatever is under `/docs` is public.
+  Never serve an API path under `/docs`.
 - **The Worker verifies the Access token on every API request** (`AccessGate`): RS256
   signature against Access's public keys, issuer, audience, expiry, and an email
   address in it (401 / 403 otherwise). It fails closed: without `ACCESS_TEAM_DOMAIN`
@@ -155,7 +162,8 @@ The service must cost nothing. These rules outrank convenience, speed and featur
   Don't add, change or relax an endpoint, field, status code or rule to suit the
   dashboard, and don't change the dashboard to hide how the API behaves. The API
   decides; the dashboard follows and shows it as it is.
-- **Plain JavaScript ES modules in `public/js/`, no build step and no dependencies.**
+- **Plain JavaScript ES modules in `public/js/`** (the API reference's own in
+  `public/docs/`, so they stay public with it), **no build step and no dependencies.**
   Browsers can't strip types, so the dashboard is `.js` with JSDoc types. No frameworks,
   CDNs, web fonts or other outside requests.
 - **The one exception is Swagger UI, for the API reference at `/docs`.**
@@ -170,7 +178,7 @@ The service must cost nothing. These rules outrank convenience, speed and featur
 - **One composition root:** `DashboardContainer` (`public/js/dashboard-container.js`)
   builds every object. `public/js/main.js` is the only dashboard file that exports
   nothing; its one statement is `new DashboardContainer(window).app().start()`. The API
-  reference's `public/js/docs-main.js` is the other; its one statement starts
+  reference's `public/docs/docs-main.js` is the other; its one statement starts
   `ApiDocsPage`.
 - **Text goes into the page as text.** Build nodes with `Dom`; never assign
   `innerHTML`, since channel names and message data come from anyone.
@@ -306,8 +314,8 @@ API library only fills in what each operation does.
   - If you touched `public/`, open `/` in that `wrangler dev` and use what you changed.
     Its API calls get 401 locally (no Access), so check API-dependent views on
     `messagebus.gunesis.net` after the deploy.
-  - Check the rules above: `grep -n static src/*.ts tools/*.ts public/js/*.js` finds
-    nothing, and every file in `src/`, `tools/` and `public/js/` (but `main.js`,
+  - Check the rules above: `grep -n static src/*.ts tools/*.ts public/js/*.js public/docs/*.js`
+    finds nothing, and every file in `src/`, `tools/`, `public/js/` and `public/docs/*.js` (but `main.js`,
     `docs-main.js`, `tools/generate-api.ts` and the exceptions under "One class per
     file") exports exactly one class or interface.
 - Keep README.md in step with behaviour, limits and the code table, and

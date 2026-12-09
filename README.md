@@ -107,11 +107,12 @@ is enforced before and after the service's own code runs:
 The Worker's entry point knows only the generated app, and nothing reaches the
 service's code except through it.
 
-Both are static assets, like the dashboard, behind the same Cloudflare Access sign-in.
+Both are static assets, like the dashboard, and public: reading them needs no sign-in
+(see "Who may use it").
 Swagger UI is a pinned copy of `swagger-ui-dist` served from this host
 (`public/docs/swagger-ui/`): the page makes no outside request, and its spec
 validator, which would call swagger.io, is off. *Try it out* sends real requests with
-your Access cookie, so they cost what the same calls cost from any client; it can't show
+your Access cookie, so sign in first (open the dashboard at `/`); they cost what the same calls cost from any client, so they cost what the same calls cost from any client; it can't show
 an open `/subscribe` stream, since it waits for the response to end.
 
 A unit test (`OpenApiSpecTest`) keeps the document honest: it sends requests through
@@ -140,6 +141,13 @@ address**. It keeps no list of its own.
 | `401` | No valid Access token for this application |
 | `403` | A valid token without an email address, e.g. a service token |
 | `500 {"error": "access is not configured"}` | The Worker was deployed without its Access settings; every request is refused |
+
+**The API reference at `/docs` is public**: anyone may read it without signing in. The
+workflow keeps a second Access application on `messagebus.gunesis.net/docs` whose one
+policy, "messagebus public docs", bypasses Access for everyone; being more specific
+than the host's application, it takes precedence for `/docs` and everything under it.
+Only the reference's static files live there. Everything else, the dashboard and every
+API path, still needs a sign-in.
 
 There is no CORS: the API is used from this host (the dashboard, `/docs`) or from
 scripts, which CORS doesn't apply to. Access answers `OPTIONS` itself, like any
@@ -314,15 +322,20 @@ doesn't poll. Its header links to the API reference at `/docs`.
   hasn't seen, at most once every 10 s per copy; Access rotates keys every 6 weeks.
 - **Cloudflare Access** is part of Zero Trust, already set up on the account. It adds no
   bill: a person uses one seat when they first sign in, and when all seats are taken
-  further people are blocked from signing in, not billed. The application, policy and
-  list are 1 of each against account limits of 500 applications, 500 reusable policies
-  and 100 lists.
+  further people are blocked from signing in, not billed. The public `/docs` uses no
+  seat: its Bypass policy signs no one in. In all: 2 applications (the host and
+  `/docs`), 2 reusable policies and 1 list, against account limits of 500
+  applications, 500 reusable policies and 100 lists.
 - **Channel creation** is free for anyone signed in: a channel costs nothing until it is
   used.
-- **The API reference** (`/docs`) is static assets: serving it costs no Worker request,
-  subrequest, CPU or Durable Object request. It adds 9 asset files (`docs/index.html`,
+- **The API reference** (`/docs`) is static assets and public: serving it costs no
+  Worker request, subrequest, CPU or Durable Object request, signed in or not. Static
+  asset requests are free and unlimited. The one thing a visitor without a sign-in can
+  make cost is a request under `/docs/` for a file that doesn't exist: that reaches
+  the Worker, which answers `404` before any check, for 1 Worker request, no
+  subrequest and no Durable Object request. It adds 9 asset files (`docs/index.html`,
   `docs/openapi.json`, Swagger UI's script, stylesheet, LICENSE and NOTICE,
-  `js/api-docs-page.js`, `js/docs-main.js` and `css/docs.css`): 36 in all, against
+  `docs/api-docs-page.js`, `docs/docs-main.js` and `docs/docs.css`): 36 in all, against
   Workers Free's 20,000 per version. The largest,
   `swagger-ui-bundle.js`, is 1.8 MB against the 25 MiB per-file limit. Only *Try it
   out* spends quota, exactly as the same call from any client would.
@@ -448,11 +461,11 @@ dependencies through constructors. `index.html` and `css/dashboard.css` are the 
 | `json-highlighter.js` | `JsonHighlighter` | Coloured JSON as text nodes |
 | `toaster.js` | `Toaster` | Short notices |
 | `dom.js` | `Dom` | Builds DOM and SVG nodes; text only as text |
-| `api-docs-page.js` | `ApiDocsPage` | The API reference at `/docs`: starts Swagger UI on `/docs/openapi.json`, validator off |
-| `docs-main.js` | (none) | Starts the API reference page, as `main.js` starts the dashboard |
-
-The API reference lives in `public/docs/`: `openapi.json` (the OpenAPI 3.0.3 document),
-`index.html` (its page, styled by `css/docs.css`) and `swagger-ui/`, a byte-for-byte
+The API reference lives in `public/docs/`, all of it, since that path is public:
+`openapi.json` (the OpenAPI 3.0.3 document), `index.html` (its page, styled by
+`docs.css`), `api-docs-page.js` (`ApiDocsPage`: starts Swagger UI on
+`/docs/openapi.json`, validator off), `docs-main.js` (starts the page, as `main.js`
+starts the dashboard) and `swagger-ui/`, a byte-for-byte
 copy of the pinned `swagger-ui-dist` (Apache 2.0, LICENSE and NOTICE included).
 `.gitattributes` keeps Git from changing its line endings.
 

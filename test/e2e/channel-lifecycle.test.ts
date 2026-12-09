@@ -42,11 +42,20 @@ class ChannelLifecycleTest extends TestSuite {
     assert.equal(res.status, 403);
   }
 
-  /** The API reference is static assets: served before the Worker runs, so no token is needed locally. */
+  /**
+   * The API reference is static assets, all under /docs (public in production): served
+   * before the Worker runs, with everything its page loads, and no token.
+   */
   async servesTheApiReference(): Promise<void> {
     const page = await fetch(`${this.#base}/docs/`);
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /swagger-ui-bundle\.js/);
+    const html = await page.text();
+    const loads = [...html.matchAll(/(?:src|href)="(\/[^"]*)"/g)].map((m) => m[1]).filter((url) => url !== "/");
+    assert.ok(loads.length >= 4, html);
+    for (const url of loads) {
+      assert.match(url, /^\/docs\//, `${url} is outside the public /docs`);
+      assert.equal((await fetch(`${this.#base}${url}`)).status, 200, url);
+    }
     const spec = await fetch(`${this.#base}/docs/openapi.json`);
     assert.equal(spec.status, 200);
     assert.equal((await spec.json()).openapi, "3.0.3");

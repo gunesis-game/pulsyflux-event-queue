@@ -140,11 +140,15 @@ jobs:
       # whose one policy allows the emails in the Zero Trust list "messagebus allow list".
       # The list and the policy are created once, empty, and never changed here: who may
       # sign in is managed in Cloudflare (Zero Trust > Reusable components > Lists).
-      # The application itself is kept as written here on every run.
+      # The API reference is public: a second application on messagebus.gunesis.net/docs,
+      # more specific than the host's so it takes precedence there, whose one policy
+      # bypasses Access for everyone. Everything under /docs is static assets.
+      # Both applications and the bypass policy are kept as written here on every run.
       - name: Set up Cloudflare Access
         id: access
         run: |
           set -euo pipefail
+          shopt -s inherit_errexit # a failed call inside $(...) stops the step too
           API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
           NAME="messagebus allow list"
           DOMAIN="messagebus.gunesis.net"
@@ -174,16 +178,29 @@ jobs:
               '{name: $n, decision: "allow", include: [{email_list: {id: $l}}]}')" | jq -r '.id')
           fi
 
-          APP=$(jq -nc --arg d "$DOMAIN" --arg p "$POLICY_ID" '{
+          DOCS_NAME="messagebus public docs"
+          DOCS_POLICY=$(jq -nc --arg n "$DOCS_NAME" '{name: $n, decision: "bypass", include: [{everyone: {}}]}')
+          DOCS_POLICY_ID=$(cf GET /access/policies | jq -r --arg n "$DOCS_NAME" '[(. // [])[] | select(.name == $n)][0].id // empty')
+          if [ -z "$DOCS_POLICY_ID" ]; then
+            DOCS_POLICY_ID=$(cf POST /access/policies "$DOCS_POLICY" | jq -r '.id')
+          else
+            cf PUT "/access/policies/$DOCS_POLICY_ID" "$DOCS_POLICY" > /dev/null
+          fi
+
+          app() { # domain json: creates or updates the application on domain; prints its AUD tag
+            local id
+            id=$(cf GET /access/apps | jq -r --arg d "$1" '[(. // [])[] | select(.domain == $d)][0].id // empty')
+            if [ -z "$id" ]; then cf POST /access/apps "$2" | jq -r '.aud'
+            else cf PUT "/access/apps/$id" "$2" | jq -r '.aud'; fi
+          }
+          AUD=$(app "$DOMAIN" "$(jq -nc --arg d "$DOMAIN" --arg p "$POLICY_ID" '{
             name: "messagebus", type: "self_hosted", domain: $d, session_duration: "24h",
             options_preflight_bypass: false, policies: [{id: $p, precedence: 1}]
-          }')
-          APP_ID=$(cf GET /access/apps | jq -r --arg d "$DOMAIN" '[(. // [])[] | select(.domain == $d)][0].id // empty')
-          if [ -z "$APP_ID" ]; then
-            AUD=$(cf POST /access/apps "$APP" | jq -r '.aud')
-          else
-            AUD=$(cf PUT "/access/apps/$APP_ID" "$APP" | jq -r '.aud')
-          fi
+          }')")
+          app "$DOMAIN/docs" "$(jq -nc --arg d "$DOMAIN/docs" --arg p "$DOCS_POLICY_ID" '{
+            name: "messagebus docs", type: "self_hosted", domain: $d, session_duration: "24h",
+            policies: [{id: $p, precedence: 1}]
+          }')" > /dev/null
 
           echo "team=$TEAM" >> "$GITHUB_OUTPUT"
           echo "aud=$AUD" >> "$GITHUB_OUTPUT"
