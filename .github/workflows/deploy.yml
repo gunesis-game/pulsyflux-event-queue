@@ -94,9 +94,10 @@ jobs:
         run: |
           printf 'ACCESS_TEAM_DOMAIN=http://127.0.0.1:8788\nACCESS_AUD=e2e\n' > .dev.vars
           nohup pnpm wrangler dev --ip 127.0.0.1 --port 8787 > wrangler-dev.log 2>&1 &
-          # Ready once the Worker answers; without an Access token every API path is 401.
+          # Ready once the Worker answers; without an Access token a documented route
+          # (GET /limits) is 401. Undocumented paths are 404, before any check.
           for i in $(seq 1 60); do
-            if [ "$(curl -s -o /dev/null -w '%{http_code}' "$E2E_BASE_URL/__ready")" = "401" ]; then exit 0; fi
+            if [ "$(curl -s -o /dev/null -w '%{http_code}' "$E2E_BASE_URL/limits")" = "401" ]; then exit 0; fi
             sleep 2
           done
           echo "::error::wrangler dev did not start"
