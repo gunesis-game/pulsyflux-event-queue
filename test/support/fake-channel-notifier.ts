@@ -1,19 +1,29 @@
+import { FakeSocket } from "./fake-socket.ts";
+
 /** Stands in for ChannelNotifier: keeps listeners in memory and records calls. */
 export class FakeChannelNotifier {
-  readonly listeners = new Map<string, () => void>();
+  /** Open listeners: socket → [doorbell, onClosed]. */
+  readonly listeners = new Map<FakeSocket, [() => void, () => void]>();
   readonly calls: { method: string; args: unknown[] }[] = [];
   failRing = false;
   /** What fetchSchema does: by default no other Worker copy holds the schema. */
   onFetchSchema: () => boolean = () => false;
 
-  async listen(channelId: string, listenerId: string, callback: () => void): Promise<void> {
-    this.#record("listen", channelId, listenerId);
-    this.listeners.set(listenerId, callback);
+  async listen(channelId: string, doorbell: () => void, onClosed: () => void): Promise<FakeSocket> {
+    const socket = new FakeSocket();
+    this.#record("listen", channelId, socket);
+    this.listeners.set(socket, [doorbell, onClosed]);
+    return socket;
   }
 
-  async leave(channelId: string, listenerId: string): Promise<void> {
-    this.#record("leave", channelId, listenerId);
-    this.listeners.delete(listenerId);
+  leave(socket: FakeSocket): void {
+    this.#record("leave", socket);
+    this.listeners.delete(socket);
+  }
+
+  /** Every listener's Notifier socket closes. */
+  dropAll(): void {
+    for (const [, onClosed] of [...this.listeners.values()]) onClosed();
   }
 
   async fetchSchema(channelId: string): Promise<boolean> {
@@ -28,7 +38,7 @@ export class FakeChannelNotifier {
   async ring(channelId: string): Promise<number> {
     this.#record("ring", channelId);
     if (this.failRing) throw new Error("notifier unavailable");
-    for (const callback of this.listeners.values()) callback();
+    for (const [doorbell] of this.listeners.values()) doorbell();
     return this.listeners.size;
   }
 

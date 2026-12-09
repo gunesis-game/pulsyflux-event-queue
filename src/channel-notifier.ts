@@ -4,13 +4,14 @@ import type { SchemaHasher } from "./schema-hasher.ts";
 import type { SchemaRegistry } from "./schema-registry.ts";
 
 /**
- * Reaches a channel's Notifier Durable Object, named by the channel_id. Each call
- * is one Durable Object request and one subrequest of the calling request.
+ * Reaches a channel's Notifier Durable Object, named by the channel_id. Each call,
+ * and opening a socket, is one Durable Object request and one subrequest of the
+ * calling request; messages on an open socket are neither.
  *
- * Every "here I am" also leaves a reference to this Worker copy's schema cache: a
- * callback, like the doorbell, that answers with the channel's schema while this
- * run is alive. A schema that comes back from another copy is loaded only if it
- * hashes to the value in channel_id.
+ * A subscriber listens over a WebSocket, so the Notifier can hibernate between
+ * publishes. The socket also answers the Notifier's schema questions from this
+ * Worker copy's cache. A schema that comes back from another copy is loaded only
+ * if it hashes to the value in channel_id.
  */
 export class ChannelNotifier {
   readonly #namespace: DurableObjectNamespace<Notifier>;
@@ -31,29 +32,47 @@ export class ChannelNotifier {
   }
 
   /**
-   * Leaves `doorbell` (called on every publish) and this copy's schema reference with
-   * the channel's Notifier. If this copy lacks the schema, it comes back in the same call.
+   * Opens a socket to the channel's Notifier: `doorbell` runs on every publish,
+   * `onClosed` once the socket closes. If this copy lacks the schema it asks for it
+   * (one more request). Returns the socket, to hand back to `leave`.
    */
-  async listen(channelId: string, listenerId: string, doorbell: () => void): Promise<void> {
-    await this.#hereIAm(channelId, listenerId, doorbell);
+  async listen(channelId: string, doorbell: () => void, onClosed: () => void): Promise<WebSocket> {
+    const hash = this.#hash(channelId);
+    const res = await this.#stub(channelId).fetch("https://notifier/listen", { headers: { Upgrade: "websocket" } });
+    const socket = res.webSocket;
+    if (!socket) throw new Error(`the Notifier refused a socket (${res.status})`);
+    socket.accept();
+    socket.addEventListener("message", (e) => this.#hear(socket, hash, e.data, doorbell));
+    socket.addEventListener("close", () => onClosed());
+    socket.addEventListener("error", () => onClosed());
+    if (!this.#registry.has(hash)) await this.fetchSchema(channelId);
+    return socket;
   }
 
-  async leave(channelId: string, listenerId: string): Promise<void> {
-    await this.#stub(channelId).iAmGone(listenerId);
+  /** Closes a listening socket; the Notifier forgets it. Costs no request. */
+  leave(socket: WebSocket): void {
+    try {
+      socket.close(1000, "subscriber left");
+    } catch {
+      // already closed
+    }
   }
 
   /**
-   * Leaves only this copy's schema reference for `holdMs`, then leaves. Run after
-   * creating a channel (in waitUntil), so a publish that follows on another Worker
-   * copy finds the schema. Waiting uses no CPU.
+   * Leaves a reference to this copy's schema cache for `holdMs`, then leaves. Run
+   * after creating a channel (in waitUntil), so a publish that follows on another
+   * Worker copy finds the schema. Waiting uses no CPU.
    */
   async offerSchema(channelId: string, holdMs: number): Promise<void> {
+    const hash = this.#hash(channelId);
     const id = crypto.randomUUID();
-    await this.#hereIAm(channelId, id, null);
+    const schemaSource = (): unknown => this.#registry.schema(hash);
+    const stub = this.#stub(channelId);
+    await stub.thisIsWhereIAm(id, schemaSource as never);
     try {
       await new Promise((resolve) => setTimeout(resolve, holdMs));
     } finally {
-      await this.leave(channelId, id);
+      await stub.iAmGone(id);
     }
   }
 
@@ -67,13 +86,24 @@ export class ChannelNotifier {
     return this.#stub(channelId).notify();
   }
 
-  async #hereIAm(channelId: string, id: string, doorbell: (() => void) | null): Promise<void> {
-    const hash = this.#hash(channelId);
-    const schemaSource = (): unknown => this.#registry.schema(hash);
-    const schema = await this.#stub(channelId).thisIsWhereIAm(
-      id, doorbell as never, schemaSource as never, !this.#registry.has(hash),
-    );
-    await this.#adopt(hash, schema);
+  /** A message from the Notifier: a ring, or a question for this copy's schema. */
+  #hear(socket: WebSocket, hash: string, data: unknown, doorbell: () => void): void {
+    let msg: { type?: string; id?: string };
+    try {
+      msg = JSON.parse(String(data));
+    } catch {
+      return;
+    }
+    if (msg?.type === "ring") doorbell();
+    else if (msg?.type === "ask") this.#answer(socket, msg.id, this.#registry.schema(hash));
+  }
+
+  #answer(socket: WebSocket, id: unknown, schema: unknown): void {
+    try {
+      socket.send(JSON.stringify({ type: "answer", id, schema }));
+    } catch {
+      // the socket is closing; the Notifier stops waiting on its own
+    }
   }
 
   /** Loads a schema another copy sent, if it matches the hash; true when this copy holds it. */

@@ -6,8 +6,8 @@ import type { SseStream } from "./sse-stream.ts";
 import type { SubscriptionSettings } from "./subscription-settings.ts";
 
 /**
- * Feeds one SSE stream from one channel's queue, without polling. It leaves a
- * callback with the channel's Notifier and waits; each publish rings it, and only
+ * Feeds one SSE stream from one channel's queue, without polling. It opens a
+ * socket to the channel's Notifier and waits; each publish rings it, and only
  * then does it pull: write each message as an event, acknowledge only what was
  * written. Unacknowledged messages return to the queue when their visibility
  * timeout runs out, so a dropped client loses nothing. Each message reaches ONE
@@ -19,7 +19,7 @@ import type { SubscriptionSettings } from "./subscription-settings.ts";
  *
  * Every pull, ack and Notifier call is a subrequest, and a request may make only
  * so many (50 on Workers Free). When the budget is spent the stream ends and
- * EventSource reconnects on its own.
+ * EventSource reconnects on its own. So does a stream whose Notifier socket closes.
  */
 export class Subscription {
   readonly #client: QueueClient;
@@ -51,7 +51,7 @@ export class Subscription {
     this.#bell = bell;
     this.#signal = signal;
     this.#settings = settings;
-    this.#budget = settings.maxSubrequests - subrequestsUsed - 1; // 1 kept for leaving the Notifier
+    this.#budget = settings.maxSubrequests - subrequestsUsed;
   }
 
   response(): Response {
@@ -59,18 +59,18 @@ export class Subscription {
   }
 
   async run(): Promise<void> {
-    const listenerId = crypto.randomUUID();
-    let listening = false;
+    const lost = new AbortController(); // aborted when the Notifier socket closes
+    const stop = AbortSignal.any([this.#signal, lost.signal]);
+    let socket: WebSocket | null = null;
     try {
       await this.#stream.retry(this.#settings.reconnectMs);
       await this.#stream.comment("connected");
-      this.#budget--;
-      await this.#notifier.listen(this.#channelId, listenerId, () => this.#bell.ring());
-      listening = true;
+      this.#budget -= 2; // opening the socket, and asking for the schema if this copy lacks it
+      socket = await this.#notifier.listen(this.#channelId, () => this.#bell.ring(), () => lost.abort());
       this.#bell.ring(); // deliver what was published before we listened
-      while (!this.#signal.aborted && this.#budget >= 2) {
-        const rung = await this.#bell.wait(this.#settings.heartbeatMs, this.#signal);
-        if (this.#signal.aborted) return;
+      while (!stop.aborted && this.#budget >= 2) {
+        const rung = await this.#bell.wait(this.#settings.heartbeatMs, stop);
+        if (stop.aborted) return;
         if (!rung) {
           await this.#stream.comment("ping"); // no Queue operation: keeps proxies from closing the idle stream
           continue;
@@ -80,7 +80,7 @@ export class Subscription {
     } catch (err) {
       console.error("subscription ended", err);
     } finally {
-      if (listening) await this.#notifier.leave(this.#channelId, listenerId).catch(() => {});
+      if (socket) this.#notifier.leave(socket);
       await this.#stream.close();
     }
   }

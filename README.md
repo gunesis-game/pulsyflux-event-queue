@@ -25,26 +25,29 @@ POST /channels {name, schema}  ──▶ create queue "ch-<channel_id>" + HTTP p
 
 POST /publish {channel_id, data} ──▶ schema not in this copy? ask the Notifier, which asks the references
                                    ──▶ validate data against the schema ──▶ send to the channel's queue
-                                   ──▶ ring the channel's Notifier ──▶ calls every listening subscriber
+                                   ──▶ ring the channel's Notifier ──▶ sends "ring" down every subscriber's socket
 
-GET /subscribe?channel_id=…      ──▶ leave a doorbell and a schema reference with the Notifier, then wait
+GET /subscribe?channel_id=…      ──▶ open a WebSocket to the channel's Notifier, then wait (the Notifier hibernates)
                                    ◀── SSE stream ◀── on each ring: pull + ack from the channel's queue
 ```
 
 - **The Notifier is a doorbell, not storage.** One Durable Object per channel, named by
-  its `channel_id`. Each Worker run holding an SSE stream passes it a callback over RPC
-  (`thisIsWhereIAm`) and removes it when the stream ends (`iAmGone`). A publish calls
-  `notify()`, which calls every callback; each subscriber then pulls once. Messages stay
-  in the queue; the Notifier keeps only the callbacks, in memory. A callback that fails
-  (its subscriber died without saying goodbye) is dropped. When nobody listens it holds
-  nothing, and Cloudflare may hibernate or evict it.
-- **The Notifier also holds references to the Worker copies' schema caches**, never the
-  schemas. In the same `thisIsWhereIAm` call a Worker run leaves a second callback that
-  answers with the channel's schema from its own memory. A callback works only while the
-  run that left it is alive
-  ([RPC lifecycle](https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/)),
-  so the holders are: every open SSE stream, and the copy that created the channel, which
-  keeps its run open for 25 s after answering 201 (`waitUntil`; the limit is 30 s).
+  its `channel_id`. Each Worker run holding an SSE stream opens a WebSocket to it, which
+  the Notifier accepts with the
+  [WebSocket Hibernation API](https://developers.cloudflare.com/durable-objects/best-practices/websockets/).
+  A publish calls `notify()`, which sends `ring` down every socket; each subscriber
+  then pulls once. Between publishes the Notifier hibernates: the sockets stay connected
+  and no duration is billed. Messages stay in the queue. When a stream ends its socket
+  closes and the Notifier forgets it; if the Notifier's end closes, the stream ends and
+  `EventSource` reconnects. WebSockets are used only here, between the Worker and the
+  Notifier; clients always get SSE.
+- **The Notifier also reaches the Worker copies' schema caches**, never holding the
+  schemas. A copy that lacks a schema calls `askForSchema()`. The Notifier asks, in order:
+  - the channel's creator, which leaves a callback into its cache (`thisIsWhereIAm`) and
+    keeps its run open for 25 s after answering 201 (`waitUntil`; the limit is 30 s).
+    While that callback is held the Notifier can't hibernate;
+  - every subscriber's socket, at once. Each Worker copy answers from its own memory, and
+    the first schema wins (2 s at most).
 
 - **channel_id** is `<name>-<schema hash>`: the channel name plus the first 32 hex
   characters of SHA-256 over the schema with its object keys sorted. The channel's queue
@@ -55,7 +58,7 @@ GET /subscribe?channel_id=…      ──▶ leave a doorbell and a schema refer
   each with its own memory, so the copy that serves a request may not have it. It then
   asks the channel's Notifier, which asks the schema references above until one answers.
   So a channel created and then published to on another copy works, and so does any
-  channel with an open subscriber. Only when no holder is alive (no subscriber, and more
+  channel whose subscribers' copies hold the schema. Only when no holder is alive (no such subscriber, and more
   than 25 s since creation) does publish answer **`428 schema required`**; the publisher
   resends with `"schema"` added. A schema from another copy or from the publisher must
   hash to the value in `channel_id`, so it cannot be swapped.
@@ -199,8 +202,8 @@ a channel; it doesn't poll.
 - **Nothing is lost when a client drops.** A pulled message is acknowledged only after it
   was written to the stream; otherwise it returns to the queue after 30 seconds.
 - **Busy streams end periodically and reconnect.** Every pull, ack and Notifier call is a
-  subrequest (Workers Free: 50 per request). A stream uses 3 for its queue lookup and
-  for joining and leaving the Notifier, then 2 per delivered batch. After
+  subrequest (Workers Free: 50 per request). A stream counts 3 for its queue lookup,
+  opening its Notifier socket and a possible schema lookup, then 2 per delivered batch. After
   `MAX_SUBREQUESTS` it closes and `EventSource` reconnects within a second. An idle
   stream uses none and stays open. On Workers Paid (10,000 per request), raise it.
 - **Queue operations** (Workers Free: 10,000/day; Paid: 1M/month included): each message
@@ -209,15 +212,23 @@ a channel; it doesn't poll.
   N + 2 operations. Waiting costs nothing.
 - **Creating a channel** costs one Queue read per readiness check, usually one or two,
   and 2 Durable Object requests (leaving and removing the schema reference). Holding the
-  reference for 25 s uses no Worker CPU; it keeps the Notifier awake about 25 s longer,
+  reference for 25 s uses no Worker CPU; it keeps the Notifier from hibernating for 25 s,
   ≈ 3.2 GB-s at 128 MB.
-- **Durable Object requests** (Workers Free: 100,000/day): one per publish (the ring),
-  plus one when the serving copy lacks the schema and asks the Notifier; two per stream
-  (join and leave: the schema reference and, if needed, the schema itself come in the
-  same join call); two per channel created. The Notifier is billed for duration only while it
-  can't hibernate. Whether holding callbacks keeps it awake isn't documented; if it
-  does, each channel with a listener uses up to ≈ 11,000 of the 13,000 GB-s free per
-  day. Over a free limit, Durable Object calls fail rather than bill.
+- **Durable Object requests** (Workers Free: 100,000/day):
+  - one per publish (the ring), plus one when the serving copy lacks the schema;
+  - one per stream (opening the socket), plus one when its copy lacks the schema. Closing
+    the socket is free;
+  - two per channel created;
+  - each subscriber's answer to a schema question counts as 1/20 of a request (incoming
+    WebSocket messages are billed 20:1); `ring` and the questions themselves are free
+    (outgoing messages).
+- **Durable Object duration** (Workers Free: 13,000 GB-s/day, billed as 128 MB while the
+  Notifier is awake and can't hibernate): a waiting Notifier hibernates and costs
+  nothing, however many sockets are open and however long. A publish wakes it for well
+  under a second; a created channel keeps it awake 25 s (≈ 3.2 GB-s). So 1,000 publishes
+  and 100 channels created a day come to roughly 0.1 GB-s × 1,000 + 3.2 GB-s × 100 ≈
+  420 GB-s, about 3%. Before the sockets, one channel subscribed all day used ≈ 11,000.
+  Over a free limit, Durable Object calls fail rather than bill.
 - **A missed ring delays delivery until the next one.** A message whose subscriber
   dropped before acking returns to the queue after 30 seconds and is delivered on the
   next publish or when a subscriber (re)connects, not on its own.
@@ -250,12 +261,13 @@ every dependency injected through constructors. The coding rules are in
 | `publish-handler.ts` | `PublishHandler` | `POST /publish`: ensures the schema (from another copy, else 428), validates `data`, sends the event, rings the Notifier |
 | `subscribe-handler.ts` | `SubscribeHandler` | `GET /subscribe`: finds the channel's queue and starts a `Subscription` |
 | `subscription-factory.ts` | `SubscriptionFactory` | Creates a `Subscription` and its `SseStream` per subscriber |
-| `subscription.ts` | `Subscription` | Behind one SSE stream: listens to the Notifier, and on each ring pulls → writes → acks, within the subrequest budget |
+| `subscription.ts` | `Subscription` | Behind one SSE stream: listens to the Notifier over a socket, and on each ring pulls → writes → acks, within the subrequest budget; ends if the socket closes |
 | `subscription-settings.ts` | `SubscriptionSettings` (interface) | Batch size, visibility timeout, heartbeat, reconnect delay, subrequest budget |
 | `doorbell.ts` | `Doorbell` | Wakes a waiting `Subscription`; keeps a ring that comes while it's busy |
-| `notifier.ts` | `Notifier` (Durable Object, re-exported by `index.ts`) | A channel's doorbell: holds subscriber callbacks and schema-cache references in memory; rings on publish, asks for the schema on request |
-| `listener-list.ts` | `ListenerList` | The Notifier's callbacks by listener id: call all, or ask in turn for the first answer; drops ones that fail |
-| `channel-notifier.ts` | `ChannelNotifier` | Reaches a channel's Notifier: listen, leave, ring; leaves this copy's schema reference and takes in schemas from others (hash-checked) |
+| `notifier.ts` | `Notifier` (Durable Object, re-exported by `index.ts`) | A channel's doorbell: accepts subscribers' hibernatable WebSockets and rings them on publish; asks the creator's callback, then the sockets, for the schema |
+| `schema-question.ts` | `SchemaQuestion` | One schema question sent to the Notifier's sockets: the first schema answered, or null when all answered without one or 2 s passed |
+| `listener-list.ts` | `ListenerList` | The Notifier's callbacks into creators' schema caches: asks in turn for the first answer; drops ones that fail |
+| `channel-notifier.ts` | `ChannelNotifier` | Reaches a channel's Notifier: listen over a WebSocket (answers rings and schema questions), leave, ring; offers the creator's schema reference and takes in schemas from others (hash-checked) |
 | `sse-stream.ts` | `SseStream` | SSE response body: events, comments, retry hint |
 | `channel-id.ts` | `ChannelId` | A channel's name and schema hash; formats `<name>-<hash>` and its queue name |
 | `channel-id-parser.ts` | `ChannelIdParser` | Creates and parses channel ids, recognises channel queues, checks names |
@@ -305,8 +317,9 @@ dependencies through constructors. `index.html` and `css/dashboard.css` are the 
 Tests live in `test/`: `unit/` (one test class per class in `src/`, and the
 dashboard's logic classes in `unit/dashboard/`), `e2e/` (the
 channel lifecycle against real queues) and `support/` (`TestSuite`, `FakeQueueClient`,
-`FakeChannelNotifier`, `FakeNotifierNamespace`, `Fixtures`). `Notifier` itself runs only in
-workerd, so its logic lives in `ListenerList`, which is unit tested.
+`FakeChannelNotifier`, `FakeNotifierNamespace`, `FakeSocket`, `Fixtures`). `Notifier`
+itself runs only in workerd, so its logic lives in `ListenerList` and `SchemaQuestion`,
+which are unit tested; the E2E test exercises its sockets.
 
 Other files: `AGENTS.md` (rules for changing this repository), `CLAUDE.md` (points
 Claude to AGENTS.md), `wrangler.jsonc` (Worker config and limits) and

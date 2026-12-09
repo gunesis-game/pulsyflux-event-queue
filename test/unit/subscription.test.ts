@@ -68,8 +68,9 @@ class SubscriptionTest extends TestSuite {
 
     controller.abort();
     await run;
-    const [[, listenerId]] = notifier.callsTo("listen");
-    assert.deepEqual(notifier.callsTo("leave"), [["orders-abc", listenerId]]);
+    const [[channelId, socket]] = notifier.callsTo("listen");
+    assert.equal(channelId, "orders-abc");
+    assert.deepEqual(notifier.callsTo("leave"), [[socket]]);
   }
 
   async stopsWithinTheSubrequestBudget(): Promise<void> {
@@ -82,7 +83,7 @@ class SubscriptionTest extends TestSuite {
     const ringer = setInterval(() => notifier.ring("orders-abc"), 1);
     await Promise.all([subscription.run(), subscription.response().text()]);
     clearInterval(ringer);
-    // 6 subrequests: 1 kept to leave, 1 to listen, and a pull needs 2 left to start.
+    // 6 subrequests: 2 to listen (socket and a possible schema lookup), and a pull needs 2 left to start.
     assert.equal(client.callsTo("pullMessages").length, 3);
     assert.equal(notifier.callsTo("leave").length, 1);
   }
@@ -96,6 +97,21 @@ class SubscriptionTest extends TestSuite {
     await Promise.all([subscription.run(), subscription.response().text()]);
     assert.equal(client.callsTo("pullMessages").length, 0);
     assert.equal(notifier.listeners.size, 0);
+  }
+
+  async stopsWhenTheNotifierSocketCloses(): Promise<void> {
+    const client = new FakeQueueClient();
+    const notifier = new FakeChannelNotifier();
+    const subscription = this.#subscribe(client, notifier, new AbortController().signal, {
+      ...this.#settings,
+      heartbeatMs: 10_000,
+    });
+    const body = subscription.response().text();
+    const run = subscription.run();
+    while (notifier.listeners.size === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+    notifier.dropAll();
+    await Promise.all([run, body]); // the stream ends, so EventSource reconnects
+    assert.equal(notifier.callsTo("leave").length, 1);
   }
 
   async #readUntil(response: Response, done: (text: string) => boolean): Promise<string> {

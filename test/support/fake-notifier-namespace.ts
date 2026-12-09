@@ -1,12 +1,18 @@
+import { FakeSocket } from "./fake-socket.ts";
+
 /**
  * Stands in for the NOTIFIER Durable Object namespace. `get()` returns this object
- * as the stub, so the Notifier's RPC methods are recorded here with the id used.
+ * as the stub, so the Notifier's RPC methods and socket requests are recorded here
+ * with the id used.
  */
 export class FakeNotifierNamespace {
   readonly calls: { id: string; method: string; args: unknown[] }[] = [];
+  readonly sockets: FakeSocket[] = [];
   listeners = 2;
-  /** What another Worker copy's schema reference answers. */
+  /** What another Worker copy's schema cache answers. */
   schemaAnswer: unknown = null;
+  /** Whether the Notifier accepts a socket. */
+  acceptSockets = true;
   #id = "";
 
   idFromName(name: string): string {
@@ -18,11 +24,16 @@ export class FakeNotifierNamespace {
     return this;
   }
 
-  async thisIsWhereIAm(
-    listenerId: string, doorbell: (() => void) | null, schemaSource: () => unknown, needSchema: boolean,
-  ): Promise<unknown> {
-    this.#record("thisIsWhereIAm", listenerId, doorbell, schemaSource, needSchema);
-    return needSchema ? this.schemaAnswer : null;
+  async fetch(url: string, init: { headers: Record<string, string> }): Promise<{ status: number; webSocket: FakeSocket | null }> {
+    this.#record("fetch", url, init.headers);
+    if (!this.acceptSockets) return { status: 426, webSocket: null };
+    const socket = new FakeSocket();
+    this.sockets.push(socket);
+    return { status: 101, webSocket: socket };
+  }
+
+  async thisIsWhereIAm(id: string, schemaSource: () => unknown): Promise<void> {
+    this.#record("thisIsWhereIAm", id, schemaSource);
   }
 
   async askForSchema(): Promise<unknown> {
@@ -30,8 +41,8 @@ export class FakeNotifierNamespace {
     return this.schemaAnswer;
   }
 
-  async iAmGone(listenerId: string): Promise<void> {
-    this.#record("iAmGone", listenerId);
+  async iAmGone(id: string): Promise<void> {
+    this.#record("iAmGone", id);
   }
 
   async notify(): Promise<number> {

@@ -13,9 +13,9 @@
   // The dashboard: static files served at / before the Worker runs. Asset requests
   // are free and do not count as Worker requests. They hold code, not data.
   "assets": { "directory": "./public" },
-  // One Notifier per channel: a doorbell holding only callbacks to the Worker runs
-  // with an open SSE stream, never messages. SQLite-backed, as Workers Free requires;
-  // it writes nothing to storage.
+  // One Notifier per channel: a doorbell holding hibernatable WebSockets from the
+  // Worker runs with an open SSE stream, never messages. SQLite-backed, as Workers Free
+  // requires; it writes nothing to storage.
   "durable_objects": { "bindings": [{ "name": "NOTIFIER", "class_name": "Notifier" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Notifier"] }],
   "vars": {

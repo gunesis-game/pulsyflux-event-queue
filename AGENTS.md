@@ -40,9 +40,17 @@ The service must cost nothing. These rules outrank convenience, speed and featur
   no D1, no KV, no Durable Object storage, no Worker variables used as storage, no
   other products.
 - **No polling.** Subscribers never pull on a timer. The one Durable Object class,
-  `Notifier`, is a doorbell, one per channel: it holds in memory only callbacks to
-  Worker runs, and a publish rings the subscribers' callbacks so they pull. It never
-  holds messages or schemas and writes nothing to its storage. Don't add other Durable Objects.
+  `Notifier`, is a doorbell, one per channel: it holds only references to Worker runs,
+  and a publish rings the subscribers so they pull. It never holds messages or schemas
+  and writes nothing to its storage. Don't add other Durable Objects.
+- **The Notifier must be able to hibernate while subscribers wait.** A Durable Object
+  is billed for duration whenever it is in memory and can't hibernate, and an open RPC
+  callback keeps it awake: one channel subscribed all day would use most of the free
+  13,000 GB-s. So subscribers reach the Notifier only over WebSockets accepted with the
+  Hibernation API (`ctx.acceptWebSocket`); never hold their callbacks, timers or open
+  requests in it. WebSockets are used only between the Worker and the Notifier;
+  clients always get SSE. The one callback the Notifier holds is the creator's schema
+  reference, for 25 s.
   The one wait-and-retry is at channel creation: `POST /channels` answers only once
   the new queue accepts pulls (a new pull consumer takes a moment to go live).
 - **Everything is dynamic.** Channels, their queues and their schemas are created at
@@ -53,10 +61,10 @@ The service must cost nothing. These rules outrank convenience, speed and featur
   looking at its schema. `channel_id` is `<name>-<schema hash>` and the queue is named
   `ch-<channel_id>`.
 - **Schemas live in Worker memory and are shared by reference.** Each Worker copy's
-  `SchemaRegistry` is its schema cache. With every "here I am" a Worker run leaves the
-  channel's Notifier a callback into its cache, like the doorbell; a copy without the
-  schema asks the Notifier, which asks those callbacks. The Notifier holds references
-  only, never a schema. A schema from another copy or a publisher is accepted only if it
+  `SchemaRegistry` is its schema cache. A copy without the schema asks the channel's
+  Notifier, which asks the creator's callback ("here I am") and then every
+  subscriber's socket; each Worker copy answers from its own cache. The Notifier holds
+  references only, never a schema. A schema from another copy or a publisher is accepted only if it
   hashes to the value in `channel_id`. The creator holds its reference for 25 s after
   answering, so create-then-publish works on any copy; `428` is the last resort when
   no holder is alive. See README.md, "How it works".
@@ -95,7 +103,7 @@ The service must cost nothing. These rules outrank convenience, speed and featur
   `ChannelId` from `ChannelIdParser`), factories whose job is creating per-request
   objects (`SubscriptionFactory`), platform APIs (`fetch`, `crypto`), and the
   `Notifier` Durable Object, which the runtime constructs (it creates its own
-  `ListenerList`).
+  `ListenerList` and a `SchemaQuestion` per question).
 - **One composition root.** `src/container.ts` (`Container`) builds the object graph. The
   only module-level statement besides imports is `const container = new Container(...)`
   in `src/index.ts`; it holds the state that must outlive a request (schemas in memory,

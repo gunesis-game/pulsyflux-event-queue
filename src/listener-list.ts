@@ -1,9 +1,8 @@
 /**
- * Callbacks into Worker runs, by listener id, held in the Notifier's memory only.
- * The Notifier keeps two of these lists: doorbells that wake subscribers, and
- * references to Worker copies' schema caches. A callback works only while the
- * Worker run that left it is alive; one that fails belongs to a run that is gone,
- * so it is removed.
+ * Callbacks into Worker runs, by id, held in the Notifier's memory only: references
+ * to channel creators' schema caches. A callback works only while the Worker run
+ * that left it is alive; one that fails belongs to a run that is gone, so it is
+ * removed.
  */
 export class ListenerList {
   readonly #callbacks = new Map<string, () => unknown>();
@@ -27,16 +26,6 @@ export class ListenerList {
     } catch {
       // already released
     }
-  }
-
-  /** Calls every callback without waiting for it. Returns how many were called. */
-  notifyAll(): number {
-    for (const [id, callback] of this.#callbacks) {
-      Promise.resolve()
-        .then(() => callback())
-        .catch(() => this.#drop(id, callback));
-    }
-    return this.#callbacks.size;
   }
 
   /** Calls the callbacks one at a time until one answers; returns that answer, or null. */

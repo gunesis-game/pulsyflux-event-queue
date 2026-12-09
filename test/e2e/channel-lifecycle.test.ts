@@ -6,7 +6,7 @@ import { TestSuite } from "../support/test-suite.ts";
 /**
  * End to end against a running Worker (`wrangler dev` in CI) and the real Cloudflare
  * Queues API: create a throwaway channel, publish to it, receive the event over SSE,
- * then delete the channel's queue. Tests run in declaration order and share state.
+ * get rung for an event published while listening, then delete the channel's queue. Tests run in declaration order and share state.
  *
  * Env: E2E_BASE_URL, ACCOUNT_ID, QUEUES_API_TOKEN, optional E2E_RUN_ID.
  */
@@ -57,12 +57,24 @@ class ChannelLifecycleTest extends TestSuite {
   }
 
   async subscriberReceivesTheEvent(): Promise<void> {
-    const text = await this.#readStreamUntil(`id: ${this.#eventId}`, 45_000);
+    const text = await this.#readStreamUntil(() => `id: ${this.#eventId}`, 45_000);
     const line = text.split("\n").find((l) => l.startsWith("data: ") && l.includes(this.#eventId));
     assert.ok(line, `event ${this.#eventId} not received; stream was:\n${text}`);
     const event = JSON.parse(line.slice("data: ".length));
     assert.equal(event.channel_id, this.#channelId);
     assert.deepEqual(event.data, { message: "hello e2e" });
+  }
+
+  /** The queue is drained (": empty"), so this event can only arrive by a ring over the Notifier socket. */
+  async subscriberIsRungByALaterPublish(): Promise<void> {
+    let laterId = "";
+    const text = await this.#readStreamUntil(() => (laterId ? `id: ${laterId}` : "\u0000"), 45_000, async (t) => {
+      if (laterId || !t.includes(": empty")) return;
+      const res = await this.#post("/publish", { channel_id: this.#channelId, data: { message: "rung" } });
+      assert.equal(res.status, 202, await res.clone().text());
+      laterId = (await res.json()).id;
+    });
+    assert.ok(text.includes(`id: ${laterId}`));
   }
 
   /** Runs last; deletes the channel's queue even if earlier tests failed. */
@@ -76,11 +88,16 @@ class ChannelLifecycleTest extends TestSuite {
   }
 
   /**
-   * Reads ONE connection of the channel's SSE stream until `marker` appears. It does
-   * not reconnect: a stream that ends early (a server error closes it) fails the test,
-   * as does running out of time.
+   * Reads ONE connection of the channel's SSE stream until `marker()` appears, calling
+   * `onText` with the text so far after each chunk. It does not reconnect: a stream
+   * that ends early (a server error closes it) fails the test, as does running out of
+   * time.
    */
-  async #readStreamUntil(marker: string, timeoutMs: number): Promise<string> {
+  async #readStreamUntil(
+    marker: () => string,
+    timeoutMs: number,
+    onText: (text: string) => Promise<void> = async () => {},
+  ): Promise<string> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let text = "";
@@ -88,14 +105,15 @@ class ChannelLifecycleTest extends TestSuite {
       const res = await fetch(`${this.#base}/subscribe?channel_id=${this.#channelId}`, { signal: controller.signal });
       assert.equal(res.status, 200);
       const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
-      while (!text.includes(marker)) {
+      while (!text.includes(marker())) {
         const { value, done } = await reader.read();
-        if (done) assert.fail(`stream ended before ${marker}; stream was:\n${text}`);
+        if (done) assert.fail(`stream ended before ${marker()}; stream was:\n${text}`);
         text += value;
+        await onText(text);
       }
       await reader.cancel().catch(() => {});
     } catch (err) {
-      if (controller.signal.aborted) assert.fail(`no ${marker} within ${timeoutMs} ms; stream was:\n${text}`);
+      if (controller.signal.aborted) assert.fail(`no ${marker()} within ${timeoutMs} ms; stream was:\n${text}`);
       throw err;
     } finally {
       clearTimeout(timer);
