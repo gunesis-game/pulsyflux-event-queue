@@ -1,8 +1,9 @@
 /**
  * The channels this browser knows, kept in localStorage: those it created and those
  * it opened by link, each with its schema when known. The service stores nothing and
- * can't list channels, so this is the dashboard's channel list. The schema answers
- * the service's 428 "schema required" and lets the publisher make samples.
+ * can't list channels, so this is the dashboard's channel list. The schema lets the
+ * dashboard create the channel again after the service's 428 "schema required" and
+ * lets the publisher make samples.
  */
 export class ChannelStore {
   #storage;

@@ -64,9 +64,10 @@ GET /subscribe?channel_id=…      ──▶ open a WebSocket to the channel's h
   channel's hub, which asks the schema references above until one answers. So a channel
   created and then published to on another copy works, and so does any channel with a
   subscriber. Only when no holder is alive (no subscriber, and more than 25 s since
-  creation) does publish answer **`428 schema required`**; the publisher resends with
-  `"schema"` added. A schema from another copy or from the publisher must hash to the
-  value in `channel_id`, so it cannot be swapped.
+  creation) does publish answer **`428 schema required`**; the publisher creates the
+  channel again with `POST /channels` and publishes again. A publish never carries the
+  schema: its body is `channel_id` and `data` only. A schema from another copy must
+  hash to the value in `channel_id`, so it cannot be swapped.
 - **Validation** runs at runtime with
   [`@cfworker/json-schema`](https://github.com/cfworker/cfworker/tree/main/packages/json-schema)
   (JSON Schema draft 2020-12). Ajv cannot be used here: it compiles schemas with
@@ -186,24 +187,28 @@ The limits the service runs under.
 | Status | Meaning |
 |---|---|
 | `200 {"id": "<event id>", "delivered": 2}` | Valid, and sent to the `delivered` subscribers connected now (0 if none) |
-| `428` | No live Worker copy holds the schema: resend with `"schema": { … }` added |
-| `409` | The schema sent doesn't match `channel_id` |
-| `422` | `data` fails the schema (errors in `details`), or the schema sent can't be loaded |
-| `400` | The body doesn't match: invalid `channel_id`, missing `data`, or not JSON |
+| `428` | No live Worker copy holds the schema: create the channel again with `POST /channels`, then publish again |
+| `422` | `data` fails the schema (errors in `details`) |
+| `400` | The body doesn't match: invalid `channel_id`, missing `data`, any other property (such as `schema`), or not JSON |
 | `415` | Not sent as `Content-Type: application/json` |
 | `413` | Body over 120,000 bytes |
 
 Every request body is a JSON object sent as `Content-Type: application/json`, and
 every error answer is `{"error": "…"}`.
 
-A publisher only needs a small retry:
+A publisher only needs a small retry. A `428` means no subscriber is connected, so
+that publish reaches no one (`delivered: 0`):
 
 ```js
-async function publish(channelId, schema, data) {
-  const send = (body) =>
-    fetch(`${base}/publish`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  let res = await send({ channel_id: channelId, data });
-  if (res.status === 428) res = await send({ channel_id: channelId, data, schema });
+const post = (path, body) =>
+  fetch(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+async function publish(name, schema, channelId, data) {
+  let res = await post("/publish", { channel_id: channelId, data });
+  if (res.status === 428) {
+    await post("/channels", { name, schema });
+    res = await post("/publish", { channel_id: channelId, data });
+  }
   return res;
 }
 ```
@@ -252,7 +257,7 @@ the dashboard's sake.
   SSE stream. The live map shows each message entering the hub and leaving on the line
   of every subscriber that got it.
 - **Schemas stay in your browser.** The dashboard remembers the schema of each channel
-  it creates, so it can answer a `428`. For a channel opened by link, paste its schema
+  it creates, so it can create the channel again after a `428`. For a channel opened by link, paste its schema
   once; it is checked against the channel's hash.
 
 Idle subscribers cost nothing. The dashboard loads the limits once when it opens; it
@@ -268,7 +273,7 @@ doesn't poll. Its header links to the API reference at `/docs`.
 - **Order:** each subscriber gets a channel's messages in the order the hub received
   them; the hub handles one call at a time.
 - **Worker requests** (Workers Free: 100,000/day): one per create, publish and subscribe.
-  A `428` resend is a second one.
+  After a `428`, creating the channel again and publishing again are two more.
 - **Subrequests** (Workers Free: 50 per request): a publish makes 1 (the hub), or 2 when
   its copy lacks the schema; a stream makes 1 (its socket), or 2 when its copy lacks the
   schema; a create makes 2. Messages on an open socket are not subrequests, so a stream
@@ -278,6 +283,8 @@ doesn't poll. Its header links to the API reference at `/docs`.
   - one per stream (opening the socket), plus one when its copy lacks the schema. Closing
     the socket is free;
   - two per channel created;
+  - after a `428` (rare: no subscriber, and no creation in the last 25 s): the failed
+    publish's 1, creating the channel again 2, and the publish again 1 or 2, so 4 or 5;
   - each subscriber's answer to a schema question counts as 1/20 of a request (incoming
     WebSocket messages are billed 20:1); events and questions sent down the sockets are
     free (outgoing messages).
@@ -295,7 +302,8 @@ doesn't poll. Its header links to the API reference at `/docs`.
   Worker run a little CPU (parsing the hub's message and writing it out). Should a very
   busy stream run out, it ends and `EventSource` reconnects within a second; events
   published in that gap are missed.
-- **Message size:** a request body is at most 120,000 bytes, schema included.
+- **Message size:** a request body is at most 120,000 bytes: a create's schema, or a
+  publish's data, with the rest of the body.
 - **Only signed-in people** reach the API (see "Who may use it"). Requests Access turns
   away never reach the Worker and cost no Worker or Durable Object request.
 - **Access token check** (each API request): one RS256 signature check with Web Crypto,
@@ -323,8 +331,8 @@ doesn't poll. Its header links to the API reference at `/docs`.
   validation with Zod, the response check) measured 0.02 ms for `GET /limits` and
   0.035 ms for `POST /channels` (Node 26, 2026-12-09); Zod runs without its JIT on
   Workers, which forbid `new Function`, so allow a few times that: still far under
-  the 1 ms Access check and the 10 ms limit. It makes the Worker bundle 1,033 KiB
-  (176 KiB gzipped) against Workers Free's 3 MiB compressed limit. A request the
+  the 1 ms Access check and the 10 ms limit. It makes the Worker bundle 1,030 KiB
+  (175 KiB gzipped) against Workers Free's 3 MiB compressed limit. A request the
   document refuses (`400`, `413`, `415`) is answered before any Durable Object
   request. Generating it happens only at build time, on GitHub's runners or your
   machine, and costs no Cloudflare quota.
@@ -393,7 +401,7 @@ it writes a stub for a new operation and keeps these):
 | `access-keys.ts` | `AccessKeys` | Access's public keys from the team's certs URL, kept per Worker copy; refetched for an unknown key id at most every 10 s |
 | `limits-handler.ts` | `LimitsHandler` | `getLimits` |
 | `create-channel-handler.ts` | `CreateChannelHandler` | `createChannel`: loads the schema, answers the channel id, then offers its schema reference for 25 s |
-| `publish-handler.ts` | `PublishHandler` | `publish`: ensures the schema (from another copy, else 428), validates `data`, sends the event through the hub |
+| `publish-handler.ts` | `PublishHandler` | `publish`: finds the schema (in memory, else from another copy, else 428), validates `data`, sends the event through the hub |
 | `subscribe-handler.ts` | `SubscribeHandler` | `subscribe`: starts a `Subscription` |
 | `subscription-factory.ts` | `SubscriptionFactory` | Creates a `Subscription` and its `SseStream` per subscriber |
 | `subscription.ts` | `Subscription` | Behind one SSE stream: joins the hub over a socket and writes each event; pings while idle; ends if the socket closes |
@@ -418,7 +426,7 @@ dependencies through constructors. `index.html` and `css/dashboard.css` are the 
 |---|---|---|
 | `dashboard-container.js` | `DashboardContainer` | Composition root: builds every object |
 | `dashboard-app.js` | `DashboardApp` | Selected channel, subscribers and limits; connects the views |
-| `api-client.js` | `ApiClient` | The service's API; resends a publish with the schema after `428` |
+| `api-client.js` | `ApiClient` | The service's API; after a publish's `428` creates the channel again and publishes again |
 | `sse-reader.js` | `SseReader` | SSE over `fetch` (sees comments too); reconnects |
 | `simulated-subscriber.js` | `SimulatedSubscriber` | One subscriber: state, events received, streams opened |
 | `subscriber-factory.js` | `SubscriberFactory` | Creates a subscriber and its `SseReader` |

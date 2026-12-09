@@ -107,7 +107,7 @@ export class PublisherView extends EventTarget {
     };
     return d.el("div", { class: "callout" },
       d.el("p", {}, "This browser doesn't have this channel's schema. Publishing still works while the Worker remembers it; when a Worker copy answers ",
-        d.el("code", {}, "428"), ", the schema must be sent again. Paste it to enable samples and the retry."),
+        d.el("code", {}, "428"), ", the channel must be created again with its schema. Paste it to enable samples and that retry."),
       area,
       d.el("div", { class: "row" }, d.el("button", { class: "btn btn-ghost btn-small", onclick: save }, "Save schema"), note));
   }
@@ -142,7 +142,8 @@ export class PublisherView extends EventTarget {
     try {
       const res = await this.#api.publish(channel.channel_id, data, this.#store.get(channel.channel_id));
       if (res.status === 200) {
-        this.#meter.record(res.retried ? 2 : 1); // the publish; after a 428 also the hub's schema question
+        // the publish; after a 428 also the hub's schema question, creating the channel again (2) and the publish again
+        this.#meter.record(res.retried ? 4 : 1);
         this.dispatchEvent(new CustomEvent("published", { detail: { id: res.body.id } }));
       }
       return res;
@@ -187,15 +188,14 @@ export class PublisherView extends EventTarget {
   #updateSize() {
     if (!this.#ui.editor || !this.#channel) return;
     const body = { channel_id: this.#channel.channel_id, data: this.#safeParse(this.#ui.editor.value) };
-    const schema = this.#store.get(this.#channel.channel_id);
-    const bytes = new TextEncoder().encode(JSON.stringify({ ...body, schema })).length;
+    const bytes = new TextEncoder().encode(JSON.stringify(body)).length;
     const ratio = bytes / this.#maxBody;
     const status = ratio >= 1 ? "critical" : ratio >= 0.7 ? "warning" : "good";
     const fill = this.#ui.size.firstChild;
     fill.className = `meter-fill status-bg-${status}`;
     fill.style.width = `${Math.max(Math.min(ratio, 1) * 100, 1)}%`;
     this.#ui.size.setAttribute("aria-valuenow", String(Math.round(Math.min(ratio, 1) * 100)));
-    this.#ui.sizeText.textContent = `${bytes.toLocaleString("en")} B of ${this.#maxBody.toLocaleString("en")} B request limit (with schema)`;
+    this.#ui.sizeText.textContent = `${bytes.toLocaleString("en")} B of ${this.#maxBody.toLocaleString("en")} B request limit`;
   }
 
   #safeParse(text) {
@@ -213,13 +213,13 @@ export class PublisherView extends EventTarget {
   #show(res) {
     const d = this.#dom;
     const kind = res.status === 200 ? "good" : res.status === 0 ? "critical" : res.status >= 500 ? "critical" : "warning";
-    const words = { 200: "Sent", 400: "Bad request", 409: "Schema mismatch", 413: "Too large", 422: "Refused", 428: "Schema required", 500: "Service error" };
+    const words = { 200: "Sent", 400: "Bad request", 413: "Too large", 422: "Refused", 428: "Schema required", 500: "Service error" };
     d.fill(this.#ui.result,
       d.el("div", { class: "row wrap" },
         d.el("span", { class: `status status-${kind}` }, res.status ? `${res.status} ${words[res.status] ?? ""}` : "Not sent"),
         res.body?.id ? d.el("span", { class: "mono muted" }, `id ${res.body.id}`) : null,
         res.status === 200 ? d.el("span", {}, `reached ${res.body.delivered} ${res.body.delivered === 1 ? "subscriber" : "subscribers"}`) : null,
-        res.retried ? d.el("span", { class: "badge" }, "resent with schema after 428") : null,
+        res.retried ? d.el("span", { class: "badge" }, "channel created again after 428") : null,
         res.body?.error && res.status !== 200 ? d.el("span", {}, res.body.error) : null),
       Array.isArray(res.body?.details) && res.body.details.length
         ? d.el("ul", { class: "errors" }, res.body.details.slice(0, 6).map((e) =>

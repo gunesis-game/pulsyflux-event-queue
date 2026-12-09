@@ -82,8 +82,9 @@ class OpenApiSpecTest extends TestSuite {
     const schema = { ...this.#schema, title: "publish" }; // not yet in this copy's cache
     const channelId = `orders-${await new SchemaHasher(32).hash(schema)}`;
     await api.expect("POST", "/publish", { channel_id: channelId, data: { message: "hi" } }, 428);
-    await api.expect("POST", "/publish", { channel_id: channelId, data: {}, schema: { type: "object" } }, 409);
-    await api.expect("POST", "/publish", { channel_id: channelId, data: { message: "hi" }, schema }, 200);
+    await api.expect("POST", "/publish", { channel_id: channelId, data: { message: "hi" }, schema }, 400);
+    await api.expect("POST", "/channels", { name: "orders", schema }, 201); // the documented answer to 428
+    await api.expect("POST", "/publish", { channel_id: channelId, data: { message: "hi" } }, 200);
     await api.expect("POST", "/publish", { channel_id: channelId, data: { message: 42 } }, 422);
     await api.expect("POST", "/publish", { channel_id: channelId }, 400);
     await api.expect("POST", "/publish", { channel_id: "orders", data: 1 }, 400);

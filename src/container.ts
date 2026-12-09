@@ -57,7 +57,7 @@ export class Container {
   }
 
   publish(env: Env): PublishHandler {
-    return new PublishHandler(this.#registry, this.#hasher, this.#parser, this.#hub(env));
+    return new PublishHandler(this.#registry, this.#parser, this.#hub(env));
   }
 
   subscribe(env: Env): SubscribeHandler {

@@ -8,7 +8,7 @@ import { TestSuite } from "../support/test-suite.ts";
 /** PublishHandler behind its generated route (`publish`). */
 class PublishHandlerTest extends TestSuite {
   #publish(f: Fixtures, body: unknown): Promise<Response> {
-    const handler = new PublishHandler(f.registry, f.hasher, f.parser, f.hub as unknown as HubClient);
+    const handler = new PublishHandler(f.registry, f.parser, f.hub as unknown as HubClient);
     return f.request(f.serve(postPublishRoute, (c) => handler.handle(c)), "POST", "/publish", body);
   }
 
@@ -72,21 +72,6 @@ class PublishHandlerTest extends TestSuite {
     assert.equal(res.status, 428);
   }
 
-  async acceptsTheResentSchema(): Promise<void> {
-    const f = new Fixtures();
-    const channelId = await this.#channel(f, false);
-    const req = { channel_id: channelId, schema: f.schema, data: { message: "hi" } };
-    assert.equal((await this.#publish(f, req)).status, 200);
-    assert.ok(f.registry.has(await f.schemaHash()));
-  }
-
-  async rejectsASchemaThatDoesNotMatchTheChannel(): Promise<void> {
-    const f = new Fixtures();
-    const channelId = await this.#channel(f, false);
-    const req = { channel_id: channelId, schema: { type: "string" }, data: "x" };
-    assert.equal((await this.#publish(f, req)).status, 409);
-  }
-
   async rejectsDataThatFailsTheSchema(): Promise<void> {
     const f = new Fixtures();
     const channelId = await this.#channel(f, true);
@@ -96,10 +81,16 @@ class PublishHandlerTest extends TestSuite {
     assert.equal(f.hub.callsTo("publish").length, 0);
   }
 
-  /** The spec's checks run before the handler: a publish without data or with an invalid id never reaches it. */
+  /**
+   * The spec's checks run before the handler: a publish without data, with an invalid
+   * id, or carrying anything besides `channel_id` and `data` (a schema) never reaches it.
+   */
   async neverSeesARequestTheSpecRefuses(): Promise<void> {
     const f = new Fixtures();
-    assert.equal((await this.#publish(f, { channel_id: await this.#channel(f, true) })).status, 400);
+    const channelId = await this.#channel(f, false);
+    assert.equal((await this.#publish(f, { channel_id: channelId })).status, 400);
+    assert.equal((await this.#publish(f, { channel_id: channelId, data: { message: "hi" }, schema: f.schema })).status, 400);
+    assert.equal(f.registry.has(await f.schemaHash()), false);
     assert.equal((await this.#publish(f, { channel_id: "nope", data: {} })).status, 400);
     assert.equal(f.hub.calls.length, 0);
   }

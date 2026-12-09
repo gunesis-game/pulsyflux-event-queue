@@ -1,6 +1,7 @@
 /**
- * Talks to the service's HTTP API. Publishing follows the 428 flow: when the Worker
- * copy that answers has no schema for the channel, the request is sent again with it.
+ * Talks to the service's HTTP API. A publish sends only `channel_id` and `data`; on a
+ * 428 (no Worker copy holds the channel's schema) it creates the channel again with
+ * the schema and publishes again.
  */
 export class ApiClient {
   #base;
@@ -24,11 +25,19 @@ export class ApiClient {
     return this.#call("POST", "/channels", { name, schema });
   }
 
-  /** @returns {Promise<{status: number, ok: boolean, body: any, retried: boolean}>} */
+  /**
+   * @param {string} channelId
+   * @param {unknown} data
+   * @param {object | undefined} schema the channel's schema, to create it again after a 428
+   * @returns {Promise<{status: number, ok: boolean, body: any, retried: boolean}>}
+   */
   async publish(channelId, data, schema) {
-    const first = await this.#call("POST", "/publish", { channel_id: channelId, data });
+    const body = { channel_id: channelId, data };
+    const first = await this.#call("POST", "/publish", body);
     if (first.status !== 428 || schema === undefined) return first;
-    return { ...(await this.#call("POST", "/publish", { channel_id: channelId, data, schema })), retried: true };
+    const created = await this.createChannel(channelId.slice(0, channelId.lastIndexOf("-")), schema);
+    if (!created.ok) return { ...created, retried: true };
+    return { ...(await this.#call("POST", "/publish", body)), retried: true };
   }
 
   subscribeUrl(channelId) {

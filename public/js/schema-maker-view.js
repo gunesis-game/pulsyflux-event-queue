@@ -361,7 +361,7 @@ export class SchemaMakerView extends EventTarget {
     if (this.#tab === "sample") d.fill(ui.preview, this.#highlighter.render(this.#generator.valid(schema)));
 
     const bytes = new TextEncoder().encode(JSON.stringify(schema)).length;
-    ui.schemaSize.textContent = `Schema: ${bytes.toLocaleString("en")} B, sent along with a publish when the service asks (428).`;
+    ui.schemaSize.textContent = `Schema: ${bytes.toLocaleString("en")} B, sent when the channel is created (and again after a 428).`;
     const hash = await this.#hasher.hash(schema);
     if (seq !== this.#previewSeq) return;
     const shownName = name || "name";

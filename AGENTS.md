@@ -67,10 +67,12 @@ The service must cost nothing. These rules outrank convenience, speed and featur
   `SchemaRegistry` is its schema cache. A copy without the schema asks the channel's
   hub, which asks the creator's callback ("here I am") and then every subscriber's
   socket; each Worker copy answers from its own cache. The hub holds references only,
-  never a schema. A schema from another copy or a publisher is accepted only if it
-  hashes to the value in `channel_id`. The creator holds its reference for 25 s after
-  answering, so create-then-publish works on any copy; `428` is the last resort when
-  no holder is alive. See README.md, "How it works".
+  never a schema. A schema from another copy is accepted only if it hashes to the
+  value in `channel_id`. A publish never carries a schema: its body is `channel_id`
+  and `data` only, and the spec refuses anything else. The creator holds its
+  reference for 25 s after answering, so create-then-publish works on any copy;
+  `428` is the last resort when no holder is alive, and the client answers it by
+  creating the channel again. See README.md, "How it works".
 - **Validate at runtime with `@cfworker/json-schema`.** Ajv cannot run in Workers: it
   compiles schemas with `new Function()`, which Workers forbid.
 - **Cloudflare Access guards the hostname; the allow list lives in Cloudflare.** The

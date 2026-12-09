@@ -104,7 +104,6 @@ class ChannelLifecycleTest extends TestSuite {
   async #publish(message: string): Promise<{ id: string; delivered: number }> {
     const res = await this.#post("/publish", {
       channel_id: this.#channelId,
-      schema: this.#schema, // used only if the Worker copy lacks it (428 flow)
       data: { message },
     });
     assert.equal(res.status, 200, await res.clone().text());
