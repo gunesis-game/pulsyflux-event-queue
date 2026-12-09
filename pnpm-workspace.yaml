@@ -1,3 +1,5 @@
 allowBuilds:
   esbuild: true
   workerd: true
+  # swagger-ui-dist's install-time analytics: never run it.
+  "@scarf/scarf": false

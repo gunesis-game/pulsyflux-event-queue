@@ -6,11 +6,14 @@ validated against that schema, and **every subscriber connected at the time** re
 it as a [Server-Sent Events](https://developer.mozilla.org/docs/Web/API/Server-sent_events)
 stream.
 
-Nothing is stored: no queues, no D1, KV or Durable Object storage, and no build step.
+Nothing is stored: no queues, no D1, KV or Durable Object storage. The only build step
+generates the API layer from its OpenAPI document.
 Nothing polls. One small Durable Object per channel, the channel's **hub**, passes each
 publish straight on to the channel's subscribers and keeps nothing.
 A dashboard at [`/`](https://messagebus.gunesis.net/) shows the limits and quotas, builds
-schemas for new channels, and simulates publishers and subscribers.
+schemas for new channels, and simulates publishers and subscribers. The API reference,
+an OpenAPI 3.0.3 document shown with Swagger UI, is at
+[`/docs`](https://messagebus.gunesis.net/docs/).
 
 **The API is the product.** The dashboard only helps you understand and try it: it is
 an ordinary client of the public API and never shapes how the API behaves.
@@ -73,6 +76,38 @@ GET /subscribe?channel_id=…      ──▶ open a WebSocket to the channel's h
 
 The service is served only at **`https://messagebus.gunesis.net`** (in the examples,
 `base`). There is no public `*.workers.dev` URL and there are no preview URLs.
+
+### API reference: `/docs`
+
+The API's single definition is an **OpenAPI 3.0.3** document,
+[`public/docs/openapi.json`](public/docs/openapi.json): every endpoint, request and
+response body, status code, the channel name and id patterns, the SSE `Event`, and how
+to sign in. [`/docs/`](https://messagebus.gunesis.net/docs/) shows it with Swagger UI,
+and [`/docs/openapi.json`](https://messagebus.gunesis.net/docs/openapi.json) serves it
+raw for code generators and other tools.
+
+**The Worker's API layer is generated from it.** At build time, Swagger Codegen
+(SmartBear's official generator) turns the document into `src/generated/` (see "Code",
+below): the routing, the security check, body and parameter reading, one interface per
+tag, one type per schema, and a gate that lets through only the statuses the document
+lists for each operation. The Worker's entry point knows only that generated code, and
+nothing reaches a handler except through it. The document is OpenAPI 3.0.3 because
+Swagger Codegen's 3.1 support is partial.
+
+Both are static assets, like the dashboard, behind the same Cloudflare Access sign-in.
+Swagger UI is a pinned copy of `swagger-ui-dist` served from this host
+(`public/docs/swagger-ui/`): the page makes no outside request, and its spec
+validator, which would call swagger.io, is off. *Try it out* sends real requests with
+your Access cookie, so they cost what the same calls cost from any client; it can't show
+an open `/subscribe` stream, since it waits for the response to end.
+
+A unit test (`OpenApiSpecTest`) keeps the document honest: it sends requests through
+the generated gateway into the real `Container`, `AccessGate` and handlers and checks
+that each answer's status is documented for that operation and its body fits the
+documented schema; that the gateway serves exactly the documented routes; that the
+name and id patterns accept
+exactly what `ChannelIdParser` accepts; that every example fits its schema; and that
+the copy of Swagger UI matches the pinned package byte for byte.
 
 ### Who may use it: Cloudflare Access
 
@@ -199,7 +234,7 @@ the dashboard's sake.
   once; it is checked against the channel's hash.
 
 Idle subscribers cost nothing. The dashboard loads the limits once when it opens; it
-doesn't poll.
+doesn't poll. Its header links to the API reference at `/docs`.
 
 ## Behaviour and limits
 
@@ -254,6 +289,17 @@ doesn't poll.
   and 100 lists.
 - **Channel creation** is free for anyone signed in: a channel costs nothing until it is
   used.
+- **The API reference** (`/docs`) is static assets: serving it costs no Worker request,
+  subrequest, CPU or Durable Object request. It adds 9 asset files (`docs/index.html`,
+  `docs/openapi.json`, Swagger UI's script, stylesheet, LICENSE and NOTICE,
+  `js/api-docs-page.js`, `js/docs-main.js` and `css/docs.css`): 36 in all, against
+  Workers Free's 20,000 per version. The largest,
+  `swagger-ui-bundle.js`, is 1.8 MB against the 25 MiB per-file limit. Only *Try it
+  out* spends quota, exactly as the same call from any client would.
+- **The generated API layer** runs inside the same Worker request: it adds no Worker
+  request, subrequest or Durable Object request, and its CPU (one route lookup, one
+  status check) is negligible next to the 1 ms Access check. Generating it happens only
+  at build time, on GitHub's runners or your machine, and costs no Cloudflare quota.
 
 ## Code
 
@@ -261,21 +307,49 @@ All code is in `src/`: ES6 classes, one class or interface per file, no `static`
 every dependency injected through constructors. The coding rules are in
 [AGENTS.md](AGENTS.md).
 
-`src/index.ts` creates the composition root once per Worker copy:
-`const container = new Container(config)`. The Worker entry,
-`PulsyfluxWorker extends WorkerEntrypoint`, calls `container.router(env).handle(req, ctx)`.
+```
+public/docs/openapi.json ──(pnpm generate: Swagger Codegen + codegen/templates/)──▶ src/generated/
+
+request ──▶ index.ts ──▶ ApiEntry ──▶ ApiGateway ──▶ Container (ApiImplementation)
+            (Worker      (generated)  (generated:    ──▶ ChannelsApi: CreateChannelHandler
+             entry)                    route, auth,  ──▶ MessagesApi: MessagesEndpoints
+                                       body, status) ──▶ ServiceApi:  LimitsHandler
+```
+
+`src/index.ts` knows only the generated code: once per Worker copy it creates
+`const api = new ApiEntry<Env>()`, and its `fetch` calls `api.handle(req, env, ctx)`.
+The generated `ApiEntry` creates the API library's `Container` (the composition root)
+and the generated `ApiGateway`, which does everything the document defines and calls
+the `Container` for the rest: Access's check, reading bodies, CORS, and the class that
+implements each tag. Nothing reaches a handler any other way (`EntryPointTest`
+checks). The `Hub` Durable Object is the internal link between Worker copies, not part
+of the public API, so it isn't generated.
+
+**Generated** (`src/generated/`, git-ignored, from `codegen/templates/`):
 
 | File | Class / interface | Purpose |
 |---|---|---|
-| `index.ts` | `PulsyfluxWorker` (default export) | Worker entry; holds the `Container` and all settings (`AppConfig`) |
-| `container.ts` | `Container` | Composition root: builds the object graph; keeps the per-copy `SchemaRegistry` and `AccessKeys` |
+| `api-entry.ts` | `ApiEntry` | The one object an entry point creates: builds the `Container` and the `ApiGateway` |
+| `api-gateway.ts` | `ApiGateway` | Every request: CORS preflight, the operation for the route (else 404 after the Access check), security, JSON body, query parameters, the call, documented statuses only (others → logged 500), errors → 500 |
+| `api-implementation.ts` | `ApiImplementation` (interface) | What the API library provides: `cors`, `authorize`, `readBody`, and one factory per tag |
+| `api-call.ts` | `ApiCall` (interface) | The request and its `ExecutionContext`, passed to every operation |
+| `channels-api.ts`, `messages-api.ts`, `service-api.ts` | `ChannelsApi`, `MessagesApi`, `ServiceApi` | One interface per tag, one method per operation |
+| `model/*.ts` | one type per schema | `PublishRequest`, `Event`, `ApiError`, … (the generator's camelCase file names) |
+
+**Hand-written** (`src/`):
+
+| File | Class / interface | Purpose |
+|---|---|---|
+| `index.ts` | `PulsyfluxWorker` (default export) | Worker entry; holds the generated `ApiEntry` and re-exports `Hub` |
+| `container.ts` | `Container` | Composition root and the generated `ApiImplementation`: builds the object graph; keeps the per-copy `SchemaRegistry` and `AccessKeys` |
+| `app-settings.ts` | `AppSettings` | The fixed settings and limits |
 | `app-config.ts` | `AppConfig` (interface) | Fixed settings: hash length, CORS, schema hold, Access key refetch interval, reconnect delay, limits |
 | `service-limits.ts` | `ServiceLimits` (interface) | The limits `GET /limits` reports and the service applies |
-| `router.ts` | `Router` | Lets the `AccessGate` check each request, then routes to the handlers; CORS; unexpected errors → 500 |
 | `access-gate.ts` | `AccessGate` | Checks the Access token (signature, issuer, audience, expiry) and that it has an email: 401 / 403 otherwise |
 | `access-keys.ts` | `AccessKeys` | Access's public keys from the team's certs URL, kept per Worker copy; refetched for an unknown key id at most every 10 s |
-| `limits-handler.ts` | `LimitsHandler` | `GET /limits` |
-| `create-channel-handler.ts` | `CreateChannelHandler` | `POST /channels`: checks name and schema, answers the channel id, then offers its schema reference for 25 s |
+| `limits-handler.ts` | `LimitsHandler` | `GET /limits`; implements `ServiceApi` |
+| `create-channel-handler.ts` | `CreateChannelHandler` | `POST /channels`: checks name and schema, answers the channel id, then offers its schema reference for 25 s; implements `ChannelsApi` |
+| `messages-endpoints.ts` | `MessagesEndpoints` | Implements `MessagesApi`: publish and subscribe, each served by its handler |
 | `publish-handler.ts` | `PublishHandler` | `POST /publish`: ensures the schema (from another copy, else 428), validates `data`, sends the event through the hub |
 | `subscribe-handler.ts` | `SubscribeHandler` | `GET /subscribe`: starts a `Subscription` |
 | `subscription-factory.ts` | `SubscriptionFactory` | Creates a `Subscription` and its `SseStream` per subscriber |
@@ -324,10 +398,37 @@ dependencies through constructors. `index.html` and `css/dashboard.css` are the 
 | `json-highlighter.js` | `JsonHighlighter` | Coloured JSON as text nodes |
 | `toaster.js` | `Toaster` | Short notices |
 | `dom.js` | `Dom` | Builds DOM and SVG nodes; text only as text |
+| `api-docs-page.js` | `ApiDocsPage` | The API reference at `/docs`: starts Swagger UI on `/docs/openapi.json`, validator off |
+| `docs-main.js` | (none) | Starts the API reference page, as `main.js` starts the dashboard |
 
-Tests live in `test/`: `unit/` (one test class per class in `src/`, and the
-dashboard's logic classes in `unit/dashboard/`), `e2e/` (the channel lifecycle against
-a running Worker) and `support/` (`TestSuite`, `FakeHubClient`, `FakeHubNamespace`,
+The API reference lives in `public/docs/`: `openapi.json` (the OpenAPI 3.0.3 document),
+`index.html` (its page, styled by `css/docs.css`) and `swagger-ui/`, a byte-for-byte
+copy of the pinned `swagger-ui-dist` (Apache 2.0, LICENSE and NOTICE included).
+`.gitattributes` keeps Git from changing its line endings.
+
+### Build tooling (`tools/`, `codegen/`)
+
+`pnpm generate` (`tools/generate-api.ts`) runs Swagger Codegen's CLI
+(`io.swagger.codegen.v3:swagger-codegen-cli` 3.0.86) with its `typescript-angular`
+generator, which lays out the files, and our Handlebars templates in
+`codegen/templates/`, which decide what goes in them. It writes to
+`node_modules/.cache/swagger-codegen/out` and copies only the files above into
+`src/generated/`. `pnpm dev`, `build`, `test` and `deploy` run it first.
+
+| File (`tools/`) | Class / interface | Purpose |
+|---|---|---|
+| `generate-api.ts` | (none) | `pnpm generate`: the pinned versions and checksums, and the run |
+| `api-codegen.ts` | `ApiCodegen` | Runs Swagger Codegen into staging and copies the generated files we keep |
+| `codegen-jar.ts` | `CodegenJar` | The CLI jar from Maven Central, pinned by version and SHA-256, cached and re-checked |
+| `java-runtime.ts` | `JavaRuntime` | A Java 11+: `JAVA_HOME`, the PATH, or the pinned portable JRE |
+| `downloader.ts` | `Downloader` | Downloads a tool and keeps it only if it hashes to the pinned SHA-256 |
+| `codegen-settings.ts`, `portable-java.ts` | interfaces | Settings for the above |
+
+Tests live in `test/`: `unit/` (one test class per class in `src/`, the generated
+`ApiGateway` and the contracts the `Container` must meet, the dashboard's logic classes
+in `unit/dashboard/`, the API reference in `unit/docs/`, the build tooling in
+`unit/tools/`), `e2e/` (the channel lifecycle against a running Worker) and
+`support/` (`TestSuite`, `FakeApi`, `FakeHubClient`, `FakeHubNamespace`,
 `FakeSocket`, `FakeAccess`, `Fixtures`). `FakeAccess` plays Cloudflare Access: it holds
 a key pair, serves the public key and signs tokens. `Hub` itself runs only in workerd, so its logic lives in
 `SchemaHolders` and `SchemaQuestion`, which are unit tested; the E2E test exercises its
@@ -347,7 +448,7 @@ Claude to AGENTS.md), `wrangler.jsonc` (Worker config) and
 
 The two vars are not secret, and there are no secrets: the Worker reads only Access's
 public keys and stores nothing. Without both vars it refuses every request. The limits
-are fixed in `src/index.ts`.
+are fixed in `src/app-settings.ts`.
 
 ## Deployment
 
@@ -359,10 +460,16 @@ A push that changes only Markdown files runs nothing.
 build ──▶ unit-tests ──▶ e2e ──▶ deploy
 ```
 
-1. **build**: installs, bundles the Worker (`pnpm build`, a wrangler dry run) and finds
-   the Cloudflare account (or uses the `CLOUDFLARE_ACCOUNT_ID` repository variable).
-2. **unit-tests**: `pnpm test`, every class in `src/` tested with fakes; no network.
-3. **e2e**: starts the Worker with `wrangler dev`, with its local Durable Objects, then
+Every job installs Java 21 (Temurin, `actions/setup-java`) and generates the API layer
+(`pnpm generate`, which downloads the pinned Swagger Codegen jar, about 18 MB, from Maven
+Central and checks its SHA-256) before it bundles, tests or deploys.
+
+1. **build**: installs, generates and bundles the Worker (`pnpm build`, a wrangler dry
+   run) and finds the Cloudflare account (or uses the `CLOUDFLARE_ACCOUNT_ID` repository
+   variable).
+2. **unit-tests**: `pnpm test`, every class in `src/` and the generated gateway tested
+   with fakes; no network once generated.
+3. **e2e**: generates, starts the Worker with `wrangler dev`, with its local Durable Objects, then
    runs `pnpm test:e2e`. The test plays Cloudflare Access itself (`FakeAccess` serves
    its key on `127.0.0.1:8788`; `.dev.vars` points the Worker there), checks that a
    request without a token gets 401 and one without an email 403, then, signed in, it
@@ -398,6 +505,11 @@ pnpm install
 pnpm dev
 ```
 
+Generating the API layer needs **Java 11 or newer**. `pnpm generate` uses `JAVA_HOME`,
+then `java` on the PATH. On Windows x64 without one, it downloads a pinned portable
+Temurin 21 JRE (about 49 MB, SHA-256 checked) into `node_modules/.cache/temurin-21/`
+once and uses that; nothing is installed system-wide. Elsewhere, install Java 11+.
+
 `wrangler dev` runs the hubs as local Durable Objects. There is no Access locally, so
 the Worker needs a `.dev.vars` (git-ignored) pointing it at a stand-in:
 
@@ -406,14 +518,17 @@ printf 'ACCESS_TEAM_DOMAIN=http://127.0.0.1:8788\nACCESS_AUD=e2e\n' > .dev.vars
 ```
 
 `pnpm test:e2e` starts that stand-in and signs its own requests. The dashboard at
-`http://localhost:8787/` loads, but its API calls get 401 locally: a browser can't add
-the token header. Try the dashboard on `messagebus.gunesis.net`.
+`http://localhost:8787/` and the API reference at `http://localhost:8787/docs/` load,
+but their API calls get 401 locally: a browser can't add the token header. Try them on
+`messagebus.gunesis.net`.
 
 | Command | What it does |
 |---|---|
-| `pnpm build` | Bundles the Worker without deploying (wrangler dry run) into `dist/` |
-| `pnpm test` | Unit tests (`test/unit/`); no network |
+| `pnpm generate` | Generates `src/generated/` from `public/docs/openapi.json` with Swagger Codegen |
+| `pnpm build` | Generates, then bundles the Worker without deploying (wrangler dry run) into `dist/` |
+| `pnpm test` | Generates, then runs the unit tests (`test/unit/`); no network once the tools are cached |
 | `pnpm test:e2e` | E2E tests (`test/e2e/`) against a running Worker; needs `E2E_BASE_URL` |
 
 The `.ts` files are not compiled with TypeScript: wrangler bundles them, and Node 26
-strips types natively, which is also how the tests run.
+strips types natively, which is also how the tests run. Generation writes TypeScript;
+it compiles nothing.

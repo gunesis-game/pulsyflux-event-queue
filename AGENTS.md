@@ -58,7 +58,8 @@ The service must cost nothing. These rules outrank convenience, speed and featur
   for 25 s.
 - **Everything is dynamic.** Channels and their schemas come into being at runtime
   through the public `POST /channels` endpoint; a channel's hub comes to life on first
-  use. There is no build step and no build-time schema registration.
+  use. There is no build-time schema registration. The only build step generates the
+  API layer from the OpenAPI document (see "API generation rules").
 - **A channel and its schema never exist apart.** A channel is a name bound to one JSON
   Schema, and every message published to it complies with it. `channel_id` is
   `<name>-<schema hash>`, so the id carries the schema's identity.
@@ -107,26 +108,33 @@ The service must cost nothing. These rules outrank convenience, speed and featur
 - **One class per file.** A file exports exactly one class or one interface, nothing
   else. The one exception is `src/index.ts`, which must also re-export the `Hub`
   Durable Object class for the runtime. Files live in `src/` and are named after their class in kebab-case
-  (`ChannelIdParser` → `src/channel-id-parser.ts`).
+  (`ChannelIdParser` → `src/channel-id-parser.ts`). Generated code
+  (`src/generated/`) follows these rules too, except that a model file may export a
+  type alias and keeps the generator's camelCase name (`model/publishRequest.ts`).
 - **No `static`.** No static methods, fields or blocks. Constants and settings are
   constructor parameters or instance fields.
 - **Dependency injection through constructors.** A class receives its collaborators and
   settings in its constructor and stores them in `#private` fields. It does not create
   its own collaborators. Exceptions: value objects (`Response`, `Error` subclasses,
   `ChannelId` from `ChannelIdParser`), factories whose job is creating per-request
-  objects (`SubscriptionFactory`), platform APIs (`fetch`, `crypto`), and the
+  objects (`SubscriptionFactory`), platform APIs (`fetch`, `crypto`), the
   `Hub` Durable Object, which the runtime constructs (it creates its own
-  `SchemaHolders` and a `SchemaQuestion` per question).
-- **One composition root.** `src/container.ts` (`Container`) builds the object graph. The
-  only module-level statement besides imports is `const container = new Container(...)`
-  in `src/index.ts`; it holds the state that must outlive a request (the schema cache). Per-request values (`Request`, `ExecutionContext`) are method
-  parameters, not constructor arguments.
+  `SchemaHolders` and a `SchemaQuestion` per question), and the generated `ApiEntry`,
+  which creates the `Container` and the generated `ApiGateway`.
+- **One composition root.** `src/container.ts` (`Container`) builds the object graph and
+  is the API library's implementation of the generated `ApiImplementation`. Its
+  settings are `AppSettings` (`src/app-settings.ts`). The only module-level statement
+  besides imports is `const api = new ApiEntry<Env>()` in `src/index.ts`; the
+  generated `ApiEntry` creates the one `Container`, which holds the state that must
+  outlive a request (the schema cache, Access's keys). Per-request values (`Request`,
+  `ExecutionContext`, `Env`) are method parameters, not constructor arguments.
 - **The Worker entry is a class:** `export default class … extends WorkerEntrypoint<Env>`.
 - **Private state uses `#fields`**, not the TypeScript `private` keyword.
 - **TypeScript without a compiler.** Don't add `typescript`, `tsconfig.json` or `tsc`
   steps: wrangler bundles the `.ts` files and Node 26 strips types natively. Use only
   erasable syntax: `import type` for types, explicit `.ts` import extensions, no `enum`,
-  no `namespace`, no constructor parameter properties.
+  no `namespace`, no constructor parameter properties. Nothing checks the types, so
+  `ContainerTest` checks the generated contracts at run time.
 
 ## Dashboard rules
 
@@ -139,11 +147,20 @@ The service must cost nothing. These rules outrank convenience, speed and featur
 - **Plain JavaScript ES modules in `public/js/`, no build step and no dependencies.**
   Browsers can't strip types, so the dashboard is `.js` with JSDoc types. No frameworks,
   CDNs, web fonts or other outside requests.
+- **The one exception is Swagger UI, for the API reference at `/docs`.**
+  `public/docs/swagger-ui/` is a byte-for-byte copy of the `swagger-ui-dist` files
+  it uses, pinned as a devDependency; a unit test compares them. To upgrade, bump the
+  devDependency and copy the files again. It is served from this host, never a CDN, with
+  its validator off (`validatorUrl: null`), so it makes no outside request. Its
+  install-time analytics (`@scarf/scarf`) stays denied in `pnpm-workspace.yaml`. Use
+  it only on `/docs`, never in the dashboard.
 - **The same class rules as `src/`:** one exported class per file (kebab-case name), no
   free functions, no `static`, `#private` fields, collaborators through constructors.
 - **One composition root:** `DashboardContainer` (`public/js/dashboard-container.js`)
-  builds every object. `public/js/main.js` is the only file that exports nothing; its
-  one statement is `new DashboardContainer(window).app().start()`.
+  builds every object. `public/js/main.js` is the only dashboard file that exports
+  nothing; its one statement is `new DashboardContainer(window).app().start()`. The API
+  reference's `public/js/docs-main.js` is the other; its one statement starts
+  `ApiDocsPage`.
 - **Text goes into the page as text.** Build nodes with `Dom`; never assign
   `innerHTML`, since channel names and message data come from anyone.
 - **Stay honest about cost.** Publishing and opening a subscriber stream each cost a
@@ -151,6 +168,55 @@ The service must cost nothing. These rules outrank convenience, speed and featur
   it loads `GET /limits` once, at start.
 - **Match the Worker.** `public/js/schema-hasher.js` must hash exactly like
   `src/schema-hasher.ts`; a unit test compares them.
+
+## API generation rules
+
+- **`public/docs/openapi.json` is the API's single definition.** It is OpenAPI 3.0.3,
+  the version Swagger Codegen fully supports (its 3.1 support is partial: types come
+  out as `any`). Swagger UI shows it at `/docs`. Endpoints, operations, parameters,
+  bodies, documented statuses and security come from it, not from hand-written code.
+- **The API layer is generated at build time with Swagger Codegen**, SmartBear's
+  official generator (`io.swagger.codegen.v3:swagger-codegen-cli`, pinned by version
+  and SHA-256 in `tools/generate-api.ts`). `pnpm generate` writes `src/generated/`;
+  `pnpm dev`, `build`, `test` and `deploy` run it first. `src/generated/` is
+  git-ignored: never commit or edit it. To change it, change the spec or the templates
+  in `codegen/templates/` (Handlebars, named after the `typescript-angular` templates
+  they replace) and run `pnpm generate`.
+- **Every Cloudflare entry point and hook reaches the API only through generated code.
+  Nothing may bypass the generated `ApiGateway`.**
+  - `src/index.ts` knows only generated code: it imports `ApiEntry` from
+    `src/generated/` (besides `cloudflare:workers`, the `Env` type and the `Hub`
+    re-export) and hands every request to it. It never imports the `Container`, a
+    handler or any other class of the API library.
+  - Only the generated `ApiEntry` creates the `Container`, and only the generated
+    `ApiGateway` calls it. No hand-written code routes requests, matches paths, reads
+    an operation's parameters, applies the spec's security or calls an operation.
+  - Each tag of the spec is a generated interface (`ChannelsApi`, `MessagesApi`,
+    `ServiceApi`) that a class of the API library implements; the `Container` returns
+    it for that tag. Handlers are created only by the `Container`.
+  - A new endpoint: add it to the spec with one tag, run `pnpm generate`, implement the
+    new method on the tag's class, and add the documented requests to
+    `OpenApiSpecTest`. Tags are single words: file names are made from them.
+  - `EntryPointTest` enforces this, and `ContainerTest` checks that the `Container`
+    and the tag classes have every method the generated interfaces name.
+- **The `Hub` Durable Object is not part of the public API.** Its hooks (`fetch` for
+  the WebSocket upgrade, `webSocketMessage`, `webSocketClose`, and its RPC methods)
+  are the internal link between Worker copies, which OpenAPI can't describe, so they
+  stay hand-written. Nothing outside the generated layer may expose them as HTTP.
+- **The generated `ApiGateway` lets through only documented answers.** A status an
+  operation's spec doesn't list is logged and becomes a 500, so the spec and the code
+  can't silently drift. It describes the API as it is; never change the API to suit
+  the document, and change both in the same change.
+- **`OpenApiSpecTest` (`test/unit/docs/`) must cover the spec.** It sends requests
+  through the generated `ApiGateway` into the real `Container`, `AccessGate` and
+  handlers, and checks each answer against the document. When you add a status or an
+  endpoint, add a request that produces it.
+- **Generation needs Java 11+.** `tools/` finds it in `JAVA_HOME`, then on the PATH,
+  then uses a pinned portable Temurin 21 JRE (Windows x64 only, checksum-checked) in
+  `node_modules/.cache/`; CI installs Temurin 21 with `actions/setup-java`. Both
+  downloads are checked against pinned SHA-256 values; never relax that. The tooling
+  in `tools/` follows the same class rules as `src/`; `tools/generate-api.ts` is its
+  entry and its only module-level statement.
 
 ## Testing rules
 
@@ -164,6 +230,9 @@ The service must cost nothing. These rules outrank convenience, speed and featur
   network, no Cloudflare. Add or update them with every change to `src/`. The
   dashboard's logic classes (schema builder, samples, hasher, API client, SSE reader,
   channel store, request meter) are tested in `test/unit/dashboard/`; its views are checked by hand.
+  The API reference is tested in `test/unit/docs/`, the build tooling in
+  `test/unit/tools/`. The generated `ApiGateway` is tested in `ApiGatewayTest` with a
+  `FakeApi`; tests import `src/generated/`, which `pnpm test` generates first.
 - **E2E integration tests** (`test/e2e/`, `pnpm test:e2e`) run against a Worker started
   with `wrangler dev`, whose hubs are local Durable Objects: no Cloudflare account,
   token or quota is touched. They use channels named `e2e-<run id>`. `FakeAccess` plays
@@ -181,9 +250,11 @@ The service must cost nothing. These rules outrank convenience, speed and featur
 ## Tooling and checks
 
 - Node 26.13.1 and pnpm 12.24.0 (pinned in `package.json`). Install with `pnpm install`.
+  Java 11+ for `pnpm generate` (see "API generation rules").
 - One GitHub workflow, `.github/workflows/deploy.yml`, runs on push to `main` as four
-  jobs, each needing the previous: **build** (bundle, resolve account) → **unit-tests**
-  → **e2e** → **deploy**. Nothing deploys unless every test passed. A push that changes
+  jobs, each needing the previous: **build** (generate, bundle, resolve account) →
+  **unit-tests** → **e2e** → **deploy**. Each job installs Java and generates the API
+  layer before using it. Nothing deploys unless every test passed. A push that changes
   only Markdown (`**/*.md`) doesn't run it: docs don't change the Worker, and a run
   redeploys it. Keep it that way.
 - Before finishing a change:
@@ -194,7 +265,9 @@ The service must cost nothing. These rules outrank convenience, speed and featur
   - If you touched `public/`, open `/` in that `wrangler dev` and use what you changed.
     Its API calls get 401 locally (no Access), so check API-dependent views on
     `messagebus.gunesis.net` after the deploy.
-  - Check the rules above: `grep -n static src/*.ts public/js/*.js` finds nothing, and
-    every file in `src/` and `public/js/` (but `main.js`) exports exactly one class or
-    interface.
-- Keep README.md in step with behaviour, limits and the code table.
+  - Check the rules above: `grep -n static src/*.ts src/generated/*.ts tools/*.ts public/js/*.js`
+    finds nothing, and every file in `src/`, `src/generated/`, `tools/` and
+    `public/js/` (but `main.js`, `docs-main.js` and `tools/generate-api.ts`) exports
+    exactly one class, interface or (generated models only) type.
+- Keep README.md in step with behaviour, limits and the code table, and
+  `public/docs/openapi.json` in step with the API.

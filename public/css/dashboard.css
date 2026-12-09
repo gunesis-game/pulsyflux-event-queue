@@ -67,6 +67,8 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 .tagline { margin: 0; color: var(--text-2); flex: 1; min-width: 240px; }
 .top-links { display: flex; gap: 6px; flex-wrap: wrap; }
 .top-links code { padding: 4px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-2); }
+.top-links .docs-link { padding: 4px 10px; border: 1px solid var(--accent); border-radius: 999px; color: var(--accent); text-decoration: none; }
+.top-links .docs-link:hover, .top-links .docs-link:focus-visible { background: var(--surface-2); }
 
 main { padding: 22px 28px 40px; max-width: 1680px; margin: 0 auto; }
 

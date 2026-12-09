@@ -12,7 +12,7 @@ class LimitsHandlerTest extends TestSuite {
       schema_draft: "2020-12",
       heartbeat_interval_ms: 30_000,
     };
-    const res = new LimitsHandler(limits).handle();
+    const res = new LimitsHandler(limits).getLimits();
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { limits });
   }

@@ -159,3 +159,5 @@ vite.config.ts.timestamp-*
 dist/
 .dev.vars
 .claude
+# Generated at build time from public/docs/openapi.json (pnpm generate)
+src/generated/

@@ -1,0 +1,19 @@
+/* The API reference page: a slim header in the dashboard's colours above Swagger UI. */
+
+html, body { margin: 0; background: #fafafa; }
+
+.docs-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 24px;
+  background: #181a20;
+  color: #efefef;
+  font: 15px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+.docs-brand { color: #efefef; text-decoration: none; font-size: 18px; letter-spacing: 0.01em; }
+.docs-links { display: flex; gap: 20px; }
+.docs-links a { color: #9dc8f7; text-decoration: none; }
+.docs-links a:hover, .docs-links a:focus-visible { text-decoration: underline; }

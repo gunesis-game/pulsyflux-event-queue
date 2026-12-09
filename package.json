@@ -9,14 +9,16 @@
     "pnpm": "12.24.0"
   },
   "scripts": {
-    "dev": "wrangler dev",
-    "build": "wrangler deploy --dry-run --outdir dist",
-    "test": "node --test \"test/unit/**/*.test.ts\"",
+    "generate": "node tools/generate-api.ts",
+    "dev": "pnpm generate && wrangler dev",
+    "build": "pnpm generate && wrangler deploy --dry-run --outdir dist",
+    "test": "pnpm generate && node --test \"test/unit/**/*.test.ts\"",
     "test:e2e": "node --test --test-concurrency=1 \"test/e2e/**/*.test.ts\"",
-    "deploy": "wrangler deploy",
+    "deploy": "pnpm generate && wrangler deploy",
     "audit": "pnpm audit --audit-level high"
   },
   "devDependencies": {
+    "swagger-ui-dist": "5.36.0",
     "wrangler": "4.163.0"
   },
   "dependencies": {

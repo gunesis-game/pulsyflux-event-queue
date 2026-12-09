@@ -1,7 +1,7 @@
 import type { ChannelId } from "./channel-id.ts";
 import type { ChannelIdParser } from "./channel-id-parser.ts";
+import type { PublishRequest } from "./generated/model/publishRequest.ts";
 import type { HubClient } from "./hub-client.ts";
-import type { JsonBodyReader } from "./json-body-reader.ts";
 import type { SchemaHasher } from "./schema-hasher.ts";
 import type { SchemaRegistry } from "./schema-registry.ts";
 
@@ -16,32 +16,24 @@ import type { SchemaRegistry } from "./schema-registry.ts";
  * the other copies' schema caches through their references. Only if none answers
  * does it reply 428: send the request again with "schema" added. Either way the
  * schema must hash to the value in channel_id.
+ *
+ * Serves the generated MessagesApi's `publish` (through MessagesEndpoints); it gets the
+ * body the generated ApiGateway has read, not yet checked.
  */
 export class PublishHandler {
   readonly #registry: SchemaRegistry;
   readonly #hasher: SchemaHasher;
   readonly #parser: ChannelIdParser;
-  readonly #reader: JsonBodyReader;
   readonly #hub: HubClient;
 
-  constructor(
-    registry: SchemaRegistry,
-    hasher: SchemaHasher,
-    parser: ChannelIdParser,
-    reader: JsonBodyReader,
-    hub: HubClient,
-  ) {
+  constructor(registry: SchemaRegistry, hasher: SchemaHasher, parser: ChannelIdParser, hub: HubClient) {
     this.#registry = registry;
     this.#hasher = hasher;
     this.#parser = parser;
-    this.#reader = reader;
     this.#hub = hub;
   }
 
-  async handle(req: Request): Promise<Response> {
-    const body = await this.#reader.read(req);
-    if (body instanceof Response) return body;
-
+  async publish(body: PublishRequest): Promise<Response> {
     const channelId = this.#parser.parse(body.channel_id);
     if (!channelId) return Response.json({ error: "invalid channel_id" }, { status: 422 });
     if (!("data" in body)) return Response.json({ error: "data is required" }, { status: 422 });

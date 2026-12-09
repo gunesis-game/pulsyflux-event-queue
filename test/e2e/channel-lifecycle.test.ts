@@ -42,6 +42,16 @@ class ChannelLifecycleTest extends TestSuite {
     assert.equal(res.status, 403);
   }
 
+  /** The API reference is static assets: served before the Worker runs, so no token is needed locally. */
+  async servesTheApiReference(): Promise<void> {
+    const page = await fetch(`${this.#base}/docs/`);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /swagger-ui-bundle\.js/);
+    const spec = await fetch(`${this.#base}/docs/openapi.json`);
+    assert.equal(spec.status, 200);
+    assert.equal((await spec.json()).openapi, "3.0.3");
+  }
+
   async createsAChannel(): Promise<void> {
     const res = await this.#post("/channels", { name: this.#name, schema: this.#schema });
     assert.equal(res.status, 201, await res.clone().text());

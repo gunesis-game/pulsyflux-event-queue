@@ -15,7 +15,7 @@ class SubscribeHandlerTest extends TestSuite {
     const channelId = `orders-${await f.schemaHash()}`;
     const tasks: Promise<unknown>[] = [];
     const ctx = { waitUntil: (p: Promise<unknown>) => tasks.push(p), passThroughOnException() {} } as unknown as ExecutionContext;
-    const res = this.#handler(f).handle(new Request(`http://t/subscribe?channel_id=${channelId}`), ctx);
+    const res = this.#handler(f).subscribe(channelId, { request: new Request(`http://t/subscribe?channel_id=${channelId}`), ctx });
     assert.equal(res.headers.get("Content-Type"), "text/event-stream");
     const body = res.text(); // read while it streams: a write waits for its reader
     while (f.hub.subscribers.size === 0) await new Promise((resolve) => setTimeout(resolve, 1));
@@ -29,7 +29,7 @@ class SubscribeHandlerTest extends TestSuite {
   async rejectsAnInvalidChannelId(): Promise<void> {
     const f = new Fixtures();
     const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
-    const res = this.#handler(f).handle(new Request("http://t/subscribe?channel_id=x"), ctx);
+    const res = this.#handler(f).subscribe("x", { request: new Request("http://t/subscribe?channel_id=x"), ctx });
     assert.equal(res.status, 422);
     assert.equal(f.hub.calls.length, 0);
   }

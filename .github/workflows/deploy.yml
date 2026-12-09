@@ -30,6 +30,11 @@ jobs:
         with:
           node-version: 26.13.1
           cache: pnpm
+      # Swagger Codegen (pnpm generate) runs on Java 11+.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
       - run: pnpm install --frozen-lockfile
 
       - name: Bundle the Worker (wrangler dry run)
@@ -66,6 +71,11 @@ jobs:
         with:
           node-version: 26.13.1
           cache: pnpm
+      # Swagger Codegen (pnpm generate) runs on Java 11+.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
 
@@ -85,7 +95,15 @@ jobs:
         with:
           node-version: 26.13.1
           cache: pnpm
+      # Swagger Codegen (pnpm generate) runs on Java 11+.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
       - run: pnpm install --frozen-lockfile
+
+      - name: Generate the API layer from the OpenAPI document
+        run: pnpm generate
 
       - name: Start the Worker locally
         run: |
@@ -130,6 +148,11 @@ jobs:
         with:
           node-version: 26.13.1
           cache: pnpm
+      # Swagger Codegen (pnpm generate) runs on Java 11+.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
       - run: pnpm install --frozen-lockfile
 
       # Zero Trust in front of the API: an Access application on messagebus.gunesis.net
@@ -183,6 +206,9 @@ jobs:
 
           echo "team=$TEAM" >> "$GITHUB_OUTPUT"
           echo "aud=$AUD" >> "$GITHUB_OUTPUT"
+
+      - name: Generate the API layer from the OpenAPI document
+        run: pnpm generate
 
       # Also applies wrangler.jsonc hosting: Custom Domain messagebus.gunesis.net,
       # no workers.dev or preview URLs. The Access settings are not secret: the team

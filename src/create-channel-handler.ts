@@ -1,6 +1,8 @@
 import type { ChannelIdParser } from "./channel-id-parser.ts";
+import type { ApiCall } from "./generated/api-call.ts";
+import type { ChannelsApi } from "./generated/channels-api.ts";
+import type { CreateChannelRequest } from "./generated/model/createChannelRequest.ts";
 import type { HubClient } from "./hub-client.ts";
-import type { JsonBodyReader } from "./json-body-reader.ts";
 import type { SchemaHasher } from "./schema-hasher.ts";
 import type { SchemaRegistry } from "./schema-registry.ts";
 
@@ -15,34 +17,26 @@ import type { SchemaRegistry } from "./schema-registry.ts";
  * After answering, this Worker copy keeps a reference to its schema cache with the
  * channel's hub for `schemaHoldMs` (in waitUntil), so a publish that follows on
  * another copy gets the schema from here instead of a 428.
+ *
+ * Implements the generated ChannelsApi; only the generated ApiGateway calls it, with the
+ * body it has read (not yet checked).
  */
-export class CreateChannelHandler {
+export class CreateChannelHandler implements ChannelsApi {
   readonly #registry: SchemaRegistry;
   readonly #hasher: SchemaHasher;
   readonly #parser: ChannelIdParser;
-  readonly #reader: JsonBodyReader;
   readonly #hub: HubClient;
   readonly #schemaHoldMs: number;
 
-  constructor(
-    registry: SchemaRegistry,
-    hasher: SchemaHasher,
-    parser: ChannelIdParser,
-    reader: JsonBodyReader,
-    hub: HubClient,
-    schemaHoldMs: number,
-  ) {
+  constructor(registry: SchemaRegistry, hasher: SchemaHasher, parser: ChannelIdParser, hub: HubClient, schemaHoldMs: number) {
     this.#registry = registry;
     this.#hasher = hasher;
     this.#parser = parser;
-    this.#reader = reader;
     this.#hub = hub;
     this.#schemaHoldMs = schemaHoldMs;
   }
 
-  async handle(req: Request, ctx: ExecutionContext): Promise<Response> {
-    const body = await this.#reader.read(req);
-    if (body instanceof Response) return body;
+  async createChannel(body: CreateChannelRequest, call: ApiCall): Promise<Response> {
     const { name, schema } = body;
 
     if (!this.#parser.isValidName(name)) {
@@ -56,7 +50,7 @@ export class CreateChannelHandler {
     if (problem) return Response.json({ error: problem }, { status: 422 });
 
     const channelId = this.#parser.create(name, hash).toString();
-    ctx.waitUntil(
+    call.ctx.waitUntil(
       this.#hub.offerSchema(channelId, this.#schemaHoldMs).catch((err) => console.error("schema offer failed", err)),
     );
     return Response.json({ channel_id: channelId }, { status: 201 });

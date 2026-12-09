@@ -1,0 +1,2 @@
+# Swagger UI, copied byte for byte from the pinned swagger-ui-dist; a unit test compares them.
+public/docs/swagger-ui/** -text
