@@ -242,7 +242,9 @@ doesn't poll.
 - **Only signed-in people** reach the API (see "Who may use it"). Requests Access turns
   away never reach the Worker and cost no Worker or Durable Object request.
 - **Access token check** (each API request): one RS256 signature check with Web Crypto,
-  well under 1 ms of CPU. Access's public keys are fetched once per Worker copy (1
+  about 1 ms of CPU. Measured on 2026-12-09: a warm publish averaged 1.65 ms of CPU
+  (p50 1.4 ms, p99 5 ms) against 0.84 ms per request before Access; the first request
+  on a new Worker copy, which also loads the keys and the schema, took 6 ms. Access's public keys are fetched once per Worker copy (1
   subrequest, to the team's `/cdn-cgi/access/certs`), and again only for a key id it
   hasn't seen, at most once every 10 s per copy; Access rotates keys every 6 weeks.
 - **Cloudflare Access** is part of Zero Trust, already set up on the account. It adds no
