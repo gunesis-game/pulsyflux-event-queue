@@ -1,13 +1,16 @@
+import type { AccessGate } from "./access-gate.ts";
 import type { CreateChannelHandler } from "./create-channel-handler.ts";
 import type { LimitsHandler } from "./limits-handler.ts";
 import type { PublishHandler } from "./publish-handler.ts";
 import type { SubscribeHandler } from "./subscribe-handler.ts";
 
 /**
- * Sends each API request to its handler; adds CORS and turns unexpected errors into
- * 500s. The dashboard (`public/`) is served as Workers assets before the Worker runs.
+ * Sends each API request to its handler once the AccessGate lets it through; adds
+ * CORS and turns unexpected errors into 500s. CORS preflights pass without a token:
+ * they carry no data and get only the CORS headers. The dashboard (`public/`) is served as Workers assets before the Worker runs.
  */
 export class Router {
+  readonly #gate: AccessGate;
   readonly #createChannel: CreateChannelHandler;
   readonly #limits: LimitsHandler;
   readonly #publish: PublishHandler;
@@ -15,12 +18,14 @@ export class Router {
   readonly #cors: Record<string, string>;
 
   constructor(
+    gate: AccessGate,
     createChannel: CreateChannelHandler,
     limits: LimitsHandler,
     publish: PublishHandler,
     subscribe: SubscribeHandler,
     cors: Record<string, string>,
   ) {
+    this.#gate = gate;
     this.#createChannel = createChannel;
     this.#limits = limits;
     this.#publish = publish;
@@ -33,7 +38,7 @@ export class Router {
 
     const route = `${req.method} ${new URL(req.url).pathname}`;
     try {
-      const res = await this.#dispatch(route, req, ctx);
+      const res = (await this.#gate.check(req)) ?? (await this.#dispatch(route, req, ctx));
       if (res.headers.get("Content-Type") !== "text/event-stream") {
         res.headers.set("Access-Control-Allow-Origin", this.#cors["Access-Control-Allow-Origin"]);
       }

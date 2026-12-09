@@ -72,7 +72,20 @@ The service must cost nothing. These rules outrank convenience, speed and featur
   no holder is alive. See README.md, "How it works".
 - **Validate at runtime with `@cfworker/json-schema`.** Ajv cannot run in Workers: it
   compiles schemas with `new Function()`, which Workers forbid.
-- **The Worker calls no API and has no secrets.** Its only binding is `HUB`.
+- **Cloudflare Access guards the hostname; the allow list lives in Cloudflare.** The
+  deploy workflow keeps a self-hosted Access application on `messagebus.gunesis.net`
+  whose one reusable policy allows the emails in the Zero Trust list "messagebus allow
+  list". The workflow creates that list and policy only if missing and never edits
+  them: who may sign in is managed in Cloudflare. Never add an allow list, email check
+  against a list, or user store to this code.
+- **The Worker verifies the Access token on every API request** (`AccessGate`): RS256
+  signature against Access's public keys, issuer, audience, expiry, and an email
+  address in it (401 / 403 otherwise). It fails closed: without `ACCESS_TEAM_DOMAIN`
+  and `ACCESS_AUD` it refuses everything. Only CORS preflights pass without a token.
+- **The Worker calls no API and has no secrets.** Its only binding is `HUB`; its only
+  vars are the two non-secret Access settings, set by the deploy workflow. Its only
+  outside fetch is Access's public keys (`AccessKeys`), once per Worker copy and at
+  most every 10 s for an unknown key id.
 - **Reachable only at `messagebus.gunesis.net`.** `wrangler.jsonc` keeps `workers_dev` and
   `preview_urls` false and the Custom Domain route; never re-enable a public
   `*.workers.dev` URL. Hosting settings live in `wrangler.jsonc` so the deploy workflow
@@ -153,13 +166,16 @@ The service must cost nothing. These rules outrank convenience, speed and featur
   channel store, request meter) are tested in `test/unit/dashboard/`; its views are checked by hand.
 - **E2E integration tests** (`test/e2e/`, `pnpm test:e2e`) run against a Worker started
   with `wrangler dev`, whose hubs are local Durable Objects: no Cloudflare account,
-  token or quota is touched. They use channels named `e2e-<run id>`.
+  token or quota is touched. They use channels named `e2e-<run id>`. `FakeAccess` plays
+  Cloudflare Access (its key served on `127.0.0.1:8788`, which `.dev.vars` points the
+  Worker at) and signs every request.
 
 ## Secrets and tokens
 
 - `CLOUDFLARE_MASTER_TOKEN` (GitHub Actions) is for provisioning and deploying only. It
   never goes into the Worker, not even as a fallback.
-- The Worker has no token or secret, and needs none: it calls no API.
+- The Worker has no token or secret, and needs none: it calls no API. The Access token
+  it reads belongs to the request; never log it.
 - Never print, log or commit a token value.
 
 ## Tooling and checks
@@ -173,9 +189,11 @@ The service must cost nothing. These rules outrank convenience, speed and featur
 - Before finishing a change:
   - `pnpm build` (wrangler dry run) must bundle cleanly.
   - `pnpm test` must pass.
-  - Run `pnpm dev` (wrangler dev, everything local) and exercise the endpoints you
-    touched; `pnpm test:e2e` with `E2E_BASE_URL=http://127.0.0.1:8787` must pass.
+  - Run `pnpm dev` (wrangler dev, everything local, with the `.dev.vars` from README.md,
+    "Local development") and exercise the endpoints you touched; `pnpm test:e2e` with `E2E_BASE_URL=http://127.0.0.1:8787` must pass.
   - If you touched `public/`, open `/` in that `wrangler dev` and use what you changed.
+    Its API calls get 401 locally (no Access), so check API-dependent views on
+    `messagebus.gunesis.net` after the deploy.
   - Check the rules above: `grep -n static src/*.ts public/js/*.js` finds nothing, and
     every file in `src/` and `public/js/` (but `main.js`) exports exactly one class or
     interface.

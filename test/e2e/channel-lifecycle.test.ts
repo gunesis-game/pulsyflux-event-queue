@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { SchemaHasher } from "../../src/schema-hasher.ts";
+import { FakeAccess } from "../support/fake-access.ts";
 import { TestSuite } from "../support/test-suite.ts";
 
 /**
@@ -7,6 +8,10 @@ import { TestSuite } from "../support/test-suite.ts";
  * Objects): create a channel, publish to it, and check that every connected
  * subscriber receives the event. Nothing is created in the Cloudflare account and
  * nothing needs cleaning up. Tests run in declaration order and share state.
+ *
+ * Cloudflare Access is played by a FakeAccess serving its keys on 127.0.0.1:8788; the
+ * Worker must be started with ACCESS_TEAM_DOMAIN=http://127.0.0.1:8788 and
+ * ACCESS_AUD=e2e (`.dev.vars`). Every request carries a token it signed.
  *
  * Env: E2E_BASE_URL, optional E2E_RUN_ID.
  */
@@ -19,7 +24,23 @@ class ChannelLifecycleTest extends TestSuite {
     properties: { message: { type: "string", maxLength: 20 } },
     additionalProperties: false,
   };
+  // A fresh key id per run, so a Worker copy still holding an earlier run's key fetches the new one.
+  readonly #access = new FakeAccess("http://127.0.0.1:8788", `e2e-${Date.now()}`, "e2e");
   #channelId = "";
+  #token = "";
+
+  async refusesRequestsWithoutAnAccessToken(): Promise<void> {
+    await this.#access.listen(8788);
+    this.#token = await this.#access.token();
+    const res = await fetch(`${this.#base}/limits`);
+    assert.equal(res.status, 401);
+  }
+
+  async refusesATokenWithoutAnEmail(): Promise<void> {
+    const service = await this.#access.token({ email: undefined, common_name: "client.access", sub: "" });
+    const res = await fetch(`${this.#base}/limits`, { headers: { "Cf-Access-Jwt-Assertion": service } });
+    assert.equal(res.status, 403);
+  }
 
   async createsAChannel(): Promise<void> {
     const res = await this.#post("/channels", { name: this.#name, schema: this.#schema });
@@ -72,7 +93,7 @@ class ChannelLifecycleTest extends TestSuite {
   }
 
   #post(path: string, body: unknown): Promise<Response> {
-    return fetch(`${this.#base}${path}`, { method: "POST", body: JSON.stringify(body) });
+    return fetch(`${this.#base}${path}`, { method: "POST", body: JSON.stringify(body), headers: this.#headers() });
   }
 
   /**
@@ -81,7 +102,7 @@ class ChannelLifecycleTest extends TestSuite {
    * a stream that ends early fails the test.
    */
   async #open(signal: AbortSignal): Promise<{ until: (marker: string) => Promise<string> }> {
-    const res = await fetch(`${this.#base}/subscribe?channel_id=${this.#channelId}`, { signal });
+    const res = await fetch(`${this.#base}/subscribe?channel_id=${this.#channelId}`, { signal, headers: this.#headers() });
     assert.equal(res.status, 200);
     const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
     let text = "";
@@ -100,6 +121,10 @@ class ChannelLifecycleTest extends TestSuite {
     };
     await until(": connected");
     return { until };
+  }
+
+  #headers(): Record<string, string> {
+    return { "Cf-Access-Jwt-Assertion": this.#token };
   }
 
   #env(name: string): string {

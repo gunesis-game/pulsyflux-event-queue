@@ -74,6 +74,34 @@ GET /subscribe?channel_id=…      ──▶ open a WebSocket to the channel's h
 The service is served only at **`https://messagebus.gunesis.net`** (in the examples,
 `base`). There is no public `*.workers.dev` URL and there are no preview URLs.
 
+### Who may use it: Cloudflare Access
+
+The whole hostname, API and dashboard, sits behind a Cloudflare Access (Zero Trust)
+application. Access decides who gets in; **the allow list is in Cloudflare**, not in
+this code: the Zero Trust list **"messagebus allow list"** (Zero Trust › Reusable
+components › Lists) holds the email addresses that may sign in, with a one-time PIN or
+as a Cloudflare account member. Add or remove people there; no deploy is needed.
+
+Every API request must then carry Access's token, `Cf-Access-Jwt-Assertion`, which
+Access adds itself to the requests it lets through. The Worker checks it again: the
+RS256 signature against Access's public keys, the issuer (the team domain), the
+audience (this application's AUD tag) and its expiry, and that it names an **email
+address**. It keeps no list of its own.
+
+| Status | Meaning |
+|---|---|
+| `401` | No valid Access token for this application |
+| `403` | A valid token without an email address, e.g. a service token |
+| `500 {"error": "access is not configured"}` | The Worker was deployed without its Access settings; every request is refused |
+
+CORS preflights (`OPTIONS`) pass without a token: Access lets them through
+(`options_preflight_bypass`) and the Worker answers them with the CORS headers only.
+
+A browser signs in once and Access's cookie does the rest, so the dashboard and
+`EventSource` work unchanged. A script signs in with
+[`cloudflared access login https://messagebus.gunesis.net`](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/)
+and sends the token it gets in the `cf-access-token` header.
+
 ### `POST /channels`
 
 ```json
@@ -211,8 +239,19 @@ doesn't poll.
   busy stream run out, it ends and `EventSource` reconnects within a second; events
   published in that gap are missed.
 - **Message size:** a request body is at most 120,000 bytes, schema included.
-- **Channel creation is public** and free: anyone with the URL can make channel ids. A
-  channel costs nothing until it is used.
+- **Only signed-in people** reach the API (see "Who may use it"). Requests Access turns
+  away never reach the Worker and cost no Worker or Durable Object request.
+- **Access token check** (each API request): one RS256 signature check with Web Crypto,
+  well under 1 ms of CPU. Access's public keys are fetched once per Worker copy (1
+  subrequest, to the team's `/cdn-cgi/access/certs`), and again only for a key id it
+  hasn't seen, at most once every 10 s per copy; Access rotates keys every 6 weeks.
+- **Cloudflare Access** is part of Zero Trust, already set up on the account. It adds no
+  bill: a person uses one seat when they first sign in, and when all seats are taken
+  further people are blocked from signing in, not billed. The application, policy and
+  list are 1 of each against account limits of 500 applications, 500 reusable policies
+  and 100 lists.
+- **Channel creation** is free for anyone signed in: a channel costs nothing until it is
+  used.
 
 ## Code
 
@@ -227,10 +266,12 @@ every dependency injected through constructors. The coding rules are in
 | File | Class / interface | Purpose |
 |---|---|---|
 | `index.ts` | `PulsyfluxWorker` (default export) | Worker entry; holds the `Container` and all settings (`AppConfig`) |
-| `container.ts` | `Container` | Composition root: builds the object graph; keeps the per-copy `SchemaRegistry` |
-| `app-config.ts` | `AppConfig` (interface) | Fixed settings: hash length, CORS, schema hold, reconnect delay, limits |
+| `container.ts` | `Container` | Composition root: builds the object graph; keeps the per-copy `SchemaRegistry` and `AccessKeys` |
+| `app-config.ts` | `AppConfig` (interface) | Fixed settings: hash length, CORS, schema hold, Access key refetch interval, reconnect delay, limits |
 | `service-limits.ts` | `ServiceLimits` (interface) | The limits `GET /limits` reports and the service applies |
-| `router.ts` | `Router` | Routes to the handlers; CORS; unexpected errors → 500 |
+| `router.ts` | `Router` | Lets the `AccessGate` check each request, then routes to the handlers; CORS; unexpected errors → 500 |
+| `access-gate.ts` | `AccessGate` | Checks the Access token (signature, issuer, audience, expiry) and that it has an email: 401 / 403 otherwise |
+| `access-keys.ts` | `AccessKeys` | Access's public keys from the team's certs URL, kept per Worker copy; refetched for an unknown key id at most every 10 s |
 | `limits-handler.ts` | `LimitsHandler` | `GET /limits` |
 | `create-channel-handler.ts` | `CreateChannelHandler` | `POST /channels`: checks name and schema, answers the channel id, then offers its schema reference for 25 s |
 | `publish-handler.ts` | `PublishHandler` | `POST /publish`: ensures the schema (from another copy, else 428), validates `data`, sends the event through the hub |
@@ -247,7 +288,7 @@ every dependency injected through constructors. The coding rules are in
 | `schema-hasher.ts` | `SchemaHasher` | Canonical JSON and the SHA-256 schema hash |
 | `schema-registry.ts` | `SchemaRegistry` | This copy's schema cache: schemas and `@cfworker/json-schema` validators keyed by hash |
 | `json-body-reader.ts` | `JsonBodyReader` | Reads a JSON-object body within the size limit |
-| `env.ts` | `Env` (interface) | The Worker's `HUB` binding |
+| `env.ts` | `Env` (interface) | The Worker's `HUB` binding and Access settings |
 
 ### Dashboard (`public/`)
 
@@ -285,7 +326,8 @@ dependencies through constructors. `index.html` and `css/dashboard.css` are the 
 Tests live in `test/`: `unit/` (one test class per class in `src/`, and the
 dashboard's logic classes in `unit/dashboard/`), `e2e/` (the channel lifecycle against
 a running Worker) and `support/` (`TestSuite`, `FakeHubClient`, `FakeHubNamespace`,
-`FakeSocket`, `Fixtures`). `Hub` itself runs only in workerd, so its logic lives in
+`FakeSocket`, `FakeAccess`, `Fixtures`). `FakeAccess` plays Cloudflare Access: it holds
+a key pair, serves the public key and signs tokens. `Hub` itself runs only in workerd, so its logic lives in
 `SchemaHolders` and `SchemaQuestion`, which are unit tested; the E2E test exercises its
 sockets.
 
@@ -298,8 +340,11 @@ Claude to AGENTS.md), `wrangler.jsonc` (Worker config) and
 | Name | Kind | Set by | Purpose |
 |---|---|---|---|
 | `HUB` | Durable Object binding | `wrangler.jsonc` | One `Hub` per channel (SQLite-backed class; migration `v2` renamed it from `Notifier`) |
+| `ACCESS_TEAM_DOMAIN` | var | deploy workflow | `https://<team>.cloudflareaccess.com`: the tokens' issuer and where their keys are |
+| `ACCESS_AUD` | var | deploy workflow | The Access application's audience tag |
 
-There are no vars or secrets: the Worker calls no API and stores nothing. The limits
+The two vars are not secret, and there are no secrets: the Worker reads only Access's
+public keys and stores nothing. Without both vars it refuses every request. The limits
 are fixed in `src/index.ts`.
 
 ## Deployment
@@ -316,11 +361,21 @@ build ──▶ unit-tests ──▶ e2e ──▶ deploy
    the Cloudflare account (or uses the `CLOUDFLARE_ACCOUNT_ID` repository variable).
 2. **unit-tests**: `pnpm test`, every class in `src/` tested with fakes; no network.
 3. **e2e**: starts the Worker with `wrangler dev`, with its local Durable Objects, then
-   runs `pnpm test:e2e`: it creates a channel `e2e-<run id>`, checks that bad data is
-   refused and that a publish with no subscriber reaches nobody, then opens two
+   runs `pnpm test:e2e`. The test plays Cloudflare Access itself (`FakeAccess` serves
+   its key on `127.0.0.1:8788`; `.dev.vars` points the Worker there), checks that a
+   request without a token gets 401 and one without an email 403, then, signed in, it
+   creates a channel `e2e-<run id>`, checks that bad data is refused and that a publish with no subscriber reaches nobody, then opens two
    subscribers and checks that one publish reaches both. It uses no Cloudflare account
    and costs nothing. Any error the Worker logs fails the job.
-4. **deploy**: deploys the Worker. The deploy also applies `wrangler.jsonc`: it attaches
+4. **deploy**: first sets up Cloudflare Access: it creates the Zero Trust list
+   "messagebus allow list" (empty) and the reusable policy of the same name allowing its
+   emails, if they don't exist, and never changes them after that; it then creates or
+   updates the self-hosted Access application "messagebus" on `messagebus.gunesis.net`
+   with that policy and reads its AUD tag. The master token therefore also needs the account
+   permission **Zero Trust: Edit** (API name "Zero Trust Write"), which covers the
+   Access organization, applications, policies and lists. A new list
+   is empty, so nobody gets in until emails are added to it.
+   Then it deploys the Worker with `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`. The deploy also applies `wrangler.jsonc`: it attaches
    the Custom Domain `messagebus.gunesis.net` (creating its DNS record and certificate in
    the `gunesis.net` zone) and turns off the `*.workers.dev` and preview URLs. The master
    token therefore also needs Workers Routes and DNS edit access on the `gunesis.net` zone.
@@ -341,8 +396,16 @@ pnpm install
 pnpm dev
 ```
 
-Then open `http://localhost:8787/` for the dashboard. Everything works locally:
-`wrangler dev` runs the hubs as local Durable Objects.
+`wrangler dev` runs the hubs as local Durable Objects. There is no Access locally, so
+the Worker needs a `.dev.vars` (git-ignored) pointing it at a stand-in:
+
+```sh
+printf 'ACCESS_TEAM_DOMAIN=http://127.0.0.1:8788\nACCESS_AUD=e2e\n' > .dev.vars
+```
+
+`pnpm test:e2e` starts that stand-in and signs its own requests. The dashboard at
+`http://localhost:8787/` loads, but its API calls get 401 locally: a browser can't add
+the token header. Try the dashboard on `messagebus.gunesis.net`.
 
 | Command | What it does |
 |---|---|

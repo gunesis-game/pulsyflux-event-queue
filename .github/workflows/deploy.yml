@@ -70,7 +70,8 @@ jobs:
       - run: pnpm test
 
   # Runs the Worker locally with wrangler dev and its local Durable Objects: no
-  # Cloudflare account, token or quota is used.
+  # Cloudflare account, token or quota is used. The tests play Cloudflare Access
+  # themselves, serving their signing key on 127.0.0.1:8788.
   e2e:
     needs: [build, unit-tests]
     runs-on: ubuntu-latest
@@ -88,10 +89,13 @@ jobs:
 
       - name: Start the Worker locally
         run: |
+          printf 'ACCESS_TEAM_DOMAIN=http://127.0.0.1:8788
+ACCESS_AUD=e2e
+' > .dev.vars
           nohup pnpm wrangler dev --ip 127.0.0.1 --port 8787 > wrangler-dev.log 2>&1 &
-          # Ready once the Worker answers; any unknown path returns the API's 404.
+          # Ready once the Worker answers; without an Access token every API path is 401.
           for i in $(seq 1 60); do
-            if [ "$(curl -s -o /dev/null -w '%{http_code}' "$E2E_BASE_URL/__ready")" = "404" ]; then exit 0; fi
+            if [ "$(curl -s -o /dev/null -w '%{http_code}' "$E2E_BASE_URL/__ready")" = "401" ]; then exit 0; fi
             sleep 2
           done
           echo "::error::wrangler dev did not start"
@@ -130,7 +134,60 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
 
+      # Zero Trust in front of the API: an Access application on messagebus.gunesis.net
+      # whose one policy allows the emails in the Zero Trust list "messagebus allow list".
+      # The list and the policy are created once, empty, and never changed here: who may
+      # sign in is managed in Cloudflare (Zero Trust > Reusable components > Lists).
+      # The application itself is kept as written here on every run.
+      - name: Set up Cloudflare Access
+        id: access
+        run: |
+          set -euo pipefail
+          API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          NAME="messagebus allow list"
+          DOMAIN="messagebus.gunesis.net"
+          cf() { # method path [json body]; prints .result, fails on an API error
+            local out
+            out=$(curl -sS -X "$1" "$API$2" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN"               -H "Content-Type: application/json" ${3:+--data "$3"})
+            if [ "$(echo "$out" | jq -r '.success')" != "true" ]; then
+              echo "::error::$1 $2 failed: $(echo "$out" | jq -c '.errors')" >&2
+              exit 1
+            fi
+            echo "$out" | jq -c '.result'
+          }
+
+          TEAM="https://$(cf GET /access/organizations | jq -r '.auth_domain')"
+
+          LIST_ID=$(cf GET /gateway/lists | jq -r --arg n "$NAME" '[(. // [])[] | select(.name == $n and .type == "EMAIL")][0].id // empty')
+          if [ -z "$LIST_ID" ]; then
+            LIST_ID=$(cf POST /gateway/lists "$(jq -nc --arg n "$NAME"               '{name: $n, type: "EMAIL", description: "Who may use messagebus.gunesis.net. Add emails here."}')" | jq -r '.id')
+            echo "::warning::Created the empty Zero Trust list \"$NAME\": add the emails that may use the API."
+          fi
+
+          POLICY_ID=$(cf GET /access/policies | jq -r --arg n "$NAME" '[(. // [])[] | select(.name == $n)][0].id // empty')
+          if [ -z "$POLICY_ID" ]; then
+            POLICY_ID=$(cf POST /access/policies "$(jq -nc --arg n "$NAME" --arg l "$LIST_ID"               '{name: $n, decision: "allow", include: [{email_list: {id: $l}}]}')" | jq -r '.id')
+          fi
+
+          APP=$(jq -nc --arg d "$DOMAIN" --arg p "$POLICY_ID" '{
+            name: "messagebus", type: "self_hosted", domain: $d, session_duration: "24h",
+            options_preflight_bypass: true, policies: [{id: $p, precedence: 1}]
+          }')
+          APP_ID=$(cf GET /access/apps | jq -r --arg d "$DOMAIN" '[(. // [])[] | select(.domain == $d)][0].id // empty')
+          if [ -z "$APP_ID" ]; then
+            AUD=$(cf POST /access/apps "$APP" | jq -r '.aud')
+          else
+            AUD=$(cf PUT "/access/apps/$APP_ID" "$APP" | jq -r '.aud')
+          fi
+
+          echo "team=$TEAM" >> "$GITHUB_OUTPUT"
+          echo "aud=$AUD" >> "$GITHUB_OUTPUT"
+
       # Also applies wrangler.jsonc hosting: Custom Domain messagebus.gunesis.net,
-      # no workers.dev or preview URLs.
+      # no workers.dev or preview URLs. The Access settings are not secret: the team
+      # domain and the application's audience tag.
       - name: Deploy worker
-        run: pnpm wrangler deploy
+        run: >-
+          pnpm wrangler deploy
+          --var "ACCESS_TEAM_DOMAIN:${{ steps.access.outputs.team }}"
+          --var "ACCESS_AUD:${{ steps.access.outputs.aud }}"

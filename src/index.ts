@@ -11,6 +11,7 @@ const container = new Container({
   schemaHashLength: 32,
   schemaHoldMs: 25_000, // under waitUntil's 30 s limit
   reconnectMs: 1_000,
+  accessKeysRefetchMs: 10_000,
   cors: {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",

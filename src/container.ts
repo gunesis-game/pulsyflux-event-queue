@@ -1,3 +1,5 @@
+import { AccessGate } from "./access-gate.ts";
+import { AccessKeys } from "./access-keys.ts";
 import type { AppConfig } from "./app-config.ts";
 import { ChannelIdParser } from "./channel-id-parser.ts";
 import { CreateChannelHandler } from "./create-channel-handler.ts";
@@ -23,6 +25,7 @@ export class Container {
   readonly #hasher: SchemaHasher;
   readonly #registry: SchemaRegistry;
   readonly #reader: JsonBodyReader;
+  #accessKeys: AccessKeys | null = null;
 
   constructor(config: AppConfig) {
     const l = config.limits;
@@ -37,11 +40,21 @@ export class Container {
     const c = this.#config;
     const hub = new HubClient(env.HUB, this.#registry, this.#hasher, this.#parser);
     return new Router(
+      this.#gate(env),
       new CreateChannelHandler(this.#registry, this.#hasher, this.#parser, this.#reader, hub, c.schemaHoldMs),
       new LimitsHandler(c.limits),
       new PublishHandler(this.#registry, this.#hasher, this.#parser, this.#reader, hub),
       new SubscribeHandler(this.#parser, new SubscriptionFactory(hub, c.limits.heartbeat_interval_ms, c.reconnectMs)),
       c.cors,
     );
+  }
+
+  /** The Access keys are kept for the life of this Worker copy, like the schema cache. */
+  #gate(env: Env): AccessGate {
+    const team = env.ACCESS_TEAM_DOMAIN;
+    const aud = env.ACCESS_AUD;
+    if (!team || !aud) return new AccessGate(null, "", "");
+    this.#accessKeys ??= new AccessKeys(team, globalThis, this.#config.accessKeysRefetchMs);
+    return new AccessGate(this.#accessKeys, team, aud);
   }
 }

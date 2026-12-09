@@ -12,6 +12,8 @@ export interface AppConfig {
    * finds the schema. Must stay under waitUntil's 30 s limit.
    */
   readonly schemaHoldMs: number;
+  /** The least time between two fetches of Access's public keys by one Worker copy. */
+  readonly accessKeysRefetchMs: number;
   /** EventSource reconnect delay sent to subscribers. */
   readonly reconnectMs: number;
   /** The limits GET /limits reports, which the service also applies. */
