@@ -89,9 +89,7 @@ jobs:
 
       - name: Start the Worker locally
         run: |
-          printf 'ACCESS_TEAM_DOMAIN=http://127.0.0.1:8788
-ACCESS_AUD=e2e
-' > .dev.vars
+          printf 'ACCESS_TEAM_DOMAIN=http://127.0.0.1:8788\nACCESS_AUD=e2e\n' > .dev.vars
           nohup pnpm wrangler dev --ip 127.0.0.1 --port 8787 > wrangler-dev.log 2>&1 &
           # Ready once the Worker answers; without an Access token every API path is 401.
           for i in $(seq 1 60); do
@@ -148,7 +146,8 @@ ACCESS_AUD=e2e
           DOMAIN="messagebus.gunesis.net"
           cf() { # method path [json body]; prints .result, fails on an API error
             local out
-            out=$(curl -sS -X "$1" "$API$2" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN"               -H "Content-Type: application/json" ${3:+--data "$3"})
+            out=$(curl -sS -X "$1" "$API$2" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+              -H "Content-Type: application/json" ${3:+--data "$3"})
             if [ "$(echo "$out" | jq -r '.success')" != "true" ]; then
               echo "::error::$1 $2 failed: $(echo "$out" | jq -c '.errors')" >&2
               exit 1
@@ -160,13 +159,15 @@ ACCESS_AUD=e2e
 
           LIST_ID=$(cf GET /gateway/lists | jq -r --arg n "$NAME" '[(. // [])[] | select(.name == $n and .type == "EMAIL")][0].id // empty')
           if [ -z "$LIST_ID" ]; then
-            LIST_ID=$(cf POST /gateway/lists "$(jq -nc --arg n "$NAME"               '{name: $n, type: "EMAIL", description: "Who may use messagebus.gunesis.net. Add emails here."}')" | jq -r '.id')
+            LIST_ID=$(cf POST /gateway/lists "$(jq -nc --arg n "$NAME" \
+              '{name: $n, type: "EMAIL", description: "Who may use messagebus.gunesis.net. Add emails here."}')" | jq -r '.id')
             echo "::warning::Created the empty Zero Trust list \"$NAME\": add the emails that may use the API."
           fi
 
           POLICY_ID=$(cf GET /access/policies | jq -r --arg n "$NAME" '[(. // [])[] | select(.name == $n)][0].id // empty')
           if [ -z "$POLICY_ID" ]; then
-            POLICY_ID=$(cf POST /access/policies "$(jq -nc --arg n "$NAME" --arg l "$LIST_ID"               '{name: $n, decision: "allow", include: [{email_list: {id: $l}}]}')" | jq -r '.id')
+            POLICY_ID=$(cf POST /access/policies "$(jq -nc --arg n "$NAME" --arg l "$LIST_ID" \
+              '{name: $n, decision: "allow", include: [{email_list: {id: $l}}]}')" | jq -r '.id')
           fi
 
           APP=$(jq -nc --arg d "$DOMAIN" --arg p "$POLICY_ID" '{
