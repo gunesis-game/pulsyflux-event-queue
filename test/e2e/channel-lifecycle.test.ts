@@ -60,6 +60,15 @@ class ChannelLifecycleTest extends TestSuite {
     this.#channelId = channel_id;
   }
 
+  /** The spec's checks run in the generated layer, before the service. */
+  async refusesARequestThatBreaksTheSpec(): Promise<void> {
+    const res = await this.#post("/channels", { name: "Not_Valid", schema: this.#schema });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /^name: /);
+    const plain = await fetch(`${this.#base}/channels`, { method: "POST", body: "{}", headers: this.#headers() });
+    assert.equal(plain.status, 415);
+  }
+
   async rejectsDataThatFailsTheSchema(): Promise<void> {
     const res = await this.#post("/publish", { channel_id: this.#channelId, data: { message: 42 } });
     assert.equal(res.status, 422);
@@ -103,7 +112,11 @@ class ChannelLifecycleTest extends TestSuite {
   }
 
   #post(path: string, body: unknown): Promise<Response> {
-    return fetch(`${this.#base}${path}`, { method: "POST", body: JSON.stringify(body), headers: this.#headers() });
+    return fetch(`${this.#base}${path}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: { ...this.#headers(), "Content-Type": "application/json" },
+    });
   }
 
   /**

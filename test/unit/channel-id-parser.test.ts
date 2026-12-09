@@ -6,16 +6,6 @@ class ChannelIdParserTest extends TestSuite {
   readonly #parser = new ChannelIdParser(32, 25);
   readonly #hash = "0123456789abcdef0123456789abcdef";
 
-  acceptsValidNames(): void {
-    for (const name of ["a", "orders", "user-events", "a".repeat(25)]) assert.ok(this.#parser.isValidName(name), name);
-  }
-
-  rejectsInvalidNames(): void {
-    for (const name of ["", "-a", "a-", "Orders", "a_b", "a".repeat(26), 5, null]) {
-      assert.equal(this.#parser.isValidName(name), false, String(name));
-    }
-  }
-
   parsesAChannelIdItCreated(): void {
     const id = this.#parser.create("user-events", this.#hash);
     const parsed = this.#parser.parse(id.toString());

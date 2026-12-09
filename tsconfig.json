@@ -1,0 +1,20 @@
+{
+  // Type check only (`pnpm typecheck`): nothing is compiled. Wrangler bundles the .ts
+  // files and Node strips their types. This is what makes the generated routes'
+  // types bind each handler to its operation's documented statuses and bodies.
+  "compilerOptions": {
+    "target": "es2024",
+    "lib": ["esnext"],
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "types": []
+  },
+  "include": ["src", "worker-configuration.d.ts"]
+}

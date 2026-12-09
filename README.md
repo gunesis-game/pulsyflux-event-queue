@@ -86,13 +86,25 @@ to sign in. [`/docs/`](https://messagebus.gunesis.net/docs/) shows it with Swagg
 and [`/docs/openapi.json`](https://messagebus.gunesis.net/docs/openapi.json) serves it
 raw for code generators and other tools.
 
-**The Worker's API layer is generated from it.** At build time, Swagger Codegen
-(SmartBear's official generator) turns the document into `src/generated/` (see "Code",
-below): the routing, the security check, body and parameter reading, one interface per
-tag, one type per schema, and a gate that lets through only the statuses the document
-lists for each operation. The Worker's entry point knows only that generated code, and
-nothing reaches a handler except through it. The document is OpenAPI 3.0.3 because
-Swagger Codegen's 3.1 support is partial.
+**API first: the Worker's API layer is generated from it.** At build time,
+[hono-takibi](https://hono-takibi.dev/) turns the document into TypeScript for
+[`@hono/zod-openapi`](https://hono.dev/examples/zod-openapi) (see "Code", below): a Zod
+schema for every component, and for every operation a route with its request schemas
+and every documented response, plus the app that serves them. What the document says
+is enforced before and after the service's own code runs:
+
+- **Requests** are validated against the operation's schemas and patterns: a body that
+  isn't JSON or breaks its schema, or a missing or invalid parameter, is `400` with
+  `error` saying what is wrong (the messages come from the document); a body not sent
+  as `application/json` is `415`; a body over 120,000 bytes is `413`.
+- **Security** is the document's `security`: the Access token is checked before
+  anything reads the request.
+- **Responses** must be documented: the type check (`tsc`) refuses a handler that
+  answers a status or body its operation doesn't document, and at run time every answer
+  is checked against the document; one that breaks it is logged and becomes a `500`.
+
+The Worker's entry point knows only the generated app, and nothing reaches the
+service's code except through it.
 
 Both are static assets, like the dashboard, behind the same Cloudflare Access sign-in.
 Swagger UI is a pinned copy of `swagger-ui-dist` served from this host
@@ -102,12 +114,11 @@ your Access cookie, so they cost what the same calls cost from any client; it ca
 an open `/subscribe` stream, since it waits for the response to end.
 
 A unit test (`OpenApiSpecTest`) keeps the document honest: it sends requests through
-the generated gateway into the real `Container`, `AccessGate` and handlers and checks
+the generated app into the real `Container`, `AccessGate` and handlers and checks
 that each answer's status is documented for that operation and its body fits the
-documented schema; that the gateway serves exactly the documented routes; that the
-name and id patterns accept
-exactly what `ChannelIdParser` accepts; that every example fits its schema; and that
-the copy of Swagger UI matches the pinned package byte for byte.
+documented schema; that the app serves exactly the documented routes; that the id
+pattern accepts exactly what `ChannelIdParser` parses; that every example fits its
+schema; and that the copy of Swagger UI matches the pinned package byte for byte.
 
 ### Who may use it: Cloudflare Access
 
@@ -129,8 +140,9 @@ address**. It keeps no list of its own.
 | `403` | A valid token without an email address, e.g. a service token |
 | `500 {"error": "access is not configured"}` | The Worker was deployed without its Access settings; every request is refused |
 
-CORS preflights (`OPTIONS`) pass without a token: Access lets them through
-(`options_preflight_bypass`) and the Worker answers them with the CORS headers only.
+There is no CORS: the API is used from this host (the dashboard, `/docs`) or from
+scripts, which CORS doesn't apply to. Access answers `OPTIONS` itself, like any
+request without a sign-in.
 
 A browser signs in once and Access's cookie does the rest, so the dashboard and
 `EventSource` work unchanged. A script signs in with
@@ -146,7 +158,9 @@ and sends the token it gets in the `cf-access-token` header.
 | Status | Meaning |
 |---|---|
 | `201 {"channel_id": "orders-3f2a…"}` | The channel's id. Nothing is created or stored; creating the same channel again gives the same id |
-| `422` | Invalid name (1–25 chars of `a-z`, `0-9`, `-`; no leading/trailing `-`) or unusable schema |
+| `400` | The body doesn't match: invalid name (1–25 chars of `a-z`, `0-9`, `-`; no leading/trailing `-`), `schema` not an object, or not JSON |
+| `415` | Not sent as `Content-Type: application/json` |
+| `422` | The schema can't be loaded as JSON Schema draft 2020-12 |
 
 Two channels may share a name if their schemas differ: the id tells them apart.
 
@@ -174,14 +188,20 @@ The limits the service runs under.
 | `200 {"id": "<event id>", "delivered": 2}` | Valid, and sent to the `delivered` subscribers connected now (0 if none) |
 | `428` | No live Worker copy holds the schema: resend with `"schema": { … }` added |
 | `409` | The schema sent doesn't match `channel_id` |
-| `422` | Invalid `channel_id`, missing `data`, or `data` fails the schema (errors in `details`) |
+| `422` | `data` fails the schema (errors in `details`), or the schema sent can't be loaded |
+| `400` | The body doesn't match: invalid `channel_id`, missing `data`, or not JSON |
+| `415` | Not sent as `Content-Type: application/json` |
 | `413` | Body over 120,000 bytes |
+
+Every request body is a JSON object sent as `Content-Type: application/json`, and
+every error answer is `{"error": "…"}`.
 
 A publisher only needs a small retry:
 
 ```js
 async function publish(channelId, schema, data) {
-  const send = (body) => fetch(`${base}/publish`, { method: "POST", body: JSON.stringify(body) });
+  const send = (body) =>
+    fetch(`${base}/publish`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   let res = await send({ channel_id: channelId, data });
   if (res.status === 428) res = await send({ channel_id: channelId, data, schema });
   return res;
@@ -197,6 +217,8 @@ the event id.
 Comments on the stream: `: connected` once the stream has joined the channel's hub
 (every publish after it reaches this stream); `: ping` every 30 seconds while idle, a
 heartbeat that costs nothing.
+
+A missing or invalid `channel_id` is `400`.
 
 ```js
 const events = new EventSource(`${base}/subscribe?channel_id=${channelId}`);
@@ -297,9 +319,15 @@ doesn't poll. Its header links to the API reference at `/docs`.
   `swagger-ui-bundle.js`, is 1.8 MB against the 25 MiB per-file limit. Only *Try it
   out* spends quota, exactly as the same call from any client would.
 - **The generated API layer** runs inside the same Worker request: it adds no Worker
-  request, subrequest or Durable Object request, and its CPU (one route lookup, one
-  status check) is negligible next to the 1 ms Access check. Generating it happens only
-  at build time, on GitHub's runners or your machine, and costs no Cloudflare quota.
+  request, subrequest or Durable Object request. Its CPU per request (routing, request
+  validation with Zod, the response check) measured 0.02 ms for `GET /limits` and
+  0.035 ms for `POST /channels` (Node 26, 2026-12-09); Zod runs without its JIT on
+  Workers, which forbid `new Function`, so allow a few times that: still far under
+  the 1 ms Access check and the 10 ms limit. It makes the Worker bundle 1,033 KiB
+  (176 KiB gzipped) against Workers Free's 3 MiB compressed limit. A request the
+  document refuses (`400`, `413`, `415`) is answered before any Durable Object
+  request. Generating it happens only at build time, on GitHub's runners or your
+  machine, and costs no Cloudflare quota.
 
 ## Code
 
@@ -308,50 +336,65 @@ every dependency injected through constructors. The coding rules are in
 [AGENTS.md](AGENTS.md).
 
 ```
-public/docs/openapi.json ──(pnpm generate: Swagger Codegen + codegen/templates/)──▶ src/generated/
+public/docs/openapi.json ──(pnpm generate: hono-takibi)──▶ src/api/routes.ts, index.ts, handlers/index.ts
 
-request ──▶ index.ts ──▶ ApiEntry ──▶ ApiGateway ──▶ Container (ApiImplementation)
-            (Worker      (generated)  (generated:    ──▶ ChannelsApi: CreateChannelHandler
-             entry)                    route, auth,  ──▶ MessagesApi: MessagesEndpoints
-                                       body, status) ──▶ ServiceApi:  LimitsHandler
+request ──▶ index.ts ──▶ src/api/index.ts ──▶ handlers/<operation>.ts ──▶ services.<operation>(env).handle(c)
+            (Worker      (generated app)      (its generated route, on       (the API library: Container
+             entry)                            OperationRouter's router:      and the operation's handler)
+                                               security, body limit,
+                                               validation, response check)
 ```
 
-`src/index.ts` knows only the generated code: once per Worker copy it creates
-`const api = new ApiEntry<Env>()`, and its `fetch` calls `api.handle(req, env, ctx)`.
-The generated `ApiEntry` creates the API library's `Container` (the composition root)
-and the generated `ApiGateway`, which does everything the document defines and calls
-the `Container` for the rest: Access's check, reading bodies, CORS, and the class that
-implements each tag. Nothing reaches a handler any other way (`EntryPointTest`
-checks). The `Hub` Durable Object is the internal link between Worker copies, not part
-of the public API, so it isn't generated.
+`src/index.ts` knows only the generated app: its `fetch` hands every request to
+`src/api/index.ts`. That app mounts one router per handler file in
+`src/api/handlers/`. Each handler file serves its generated route on the router the
+`Container` builds for it (`OperationRouter`: the document's security, the body limit,
+`@hono/zod-openapi`'s request validation, the response check) and hands the validated
+request to the operation's handler class. Nothing reaches a handler any other way
+(`EntryPointTest` checks). The `Hub` Durable Object is the internal link between
+Worker copies, not part of the public API, so it isn't generated.
 
-**Generated** (`src/generated/`, git-ignored, from `codegen/templates/`):
+**Generated** (git-ignored, rewritten by every `pnpm generate`):
+
+| File | Purpose |
+|---|---|
+| `src/api/routes.ts` | A Zod schema per component and a `createRoute` per operation: request schemas, every documented response with its schema |
+| `src/api/index.ts` | The app (`OpenAPIHono`): mounts the handler files' routers |
+| `src/api/handlers/index.ts` | Re-exports the handler files |
+
+**The API layer's handler files** (`src/api/handlers/`, ours, in hono-takibi's shape;
+it writes a stub for a new operation and keeps these):
+
+| File | Serves |
+|---|---|
+| `channels.ts` | `createChannel` → `CreateChannelHandler` |
+| `limits.ts` | `getLimits` → `LimitsHandler` |
+| `publish.ts` | `publish` → `PublishHandler` |
+| `subscribe.ts` | `subscribe` → `SubscribeHandler` |
+
+**The API library** (`src/`):
 
 | File | Class / interface | Purpose |
 |---|---|---|
-| `api-entry.ts` | `ApiEntry` | The one object an entry point creates: builds the `Container` and the `ApiGateway` |
-| `api-gateway.ts` | `ApiGateway` | Every request: CORS preflight, the operation for the route (else 404 after the Access check), security, JSON body, query parameters, the call, documented statuses only (others → logged 500), errors → 500 |
-| `api-implementation.ts` | `ApiImplementation` (interface) | What the API library provides: `cors`, `authorize`, `readBody`, and one factory per tag |
-| `api-call.ts` | `ApiCall` (interface) | The request and its `ExecutionContext`, passed to every operation |
-| `channels-api.ts`, `messages-api.ts`, `service-api.ts` | `ChannelsApi`, `MessagesApi`, `ServiceApi` | One interface per tag, one method per operation |
-| `model/*.ts` | one type per schema | `PublishRequest`, `Event`, `ApiError`, … (the generator's camelCase file names) |
-
-**Hand-written** (`src/`):
-
-| File | Class / interface | Purpose |
-|---|---|---|
-| `index.ts` | `PulsyfluxWorker` (default export) | Worker entry; holds the generated `ApiEntry` and re-exports `Hub` |
-| `container.ts` | `Container` | Composition root and the generated `ApiImplementation`: builds the object graph; keeps the per-copy `SchemaRegistry` and `AccessKeys` |
+| `index.ts` | `PulsyfluxWorker` (default export) | Worker entry; hands every request to the generated app and re-exports `Hub` |
+| `services.ts` | `services` (the one `Container`) | The Worker copy's `Container`, used only by the handler files |
+| `container.ts` | `Container` | Composition root: builds the object graph and each operation's router and handler; keeps the per-copy `SchemaRegistry` and Access's keys |
+| `operation-router.ts` | `OperationRouter` | The router a generated route is served on: response check, the document's security, body limit, validation errors as `400`, errors as the documented answers |
+| `response-contract.ts` | `ResponseContract` | Checks an answer's status, media type and JSON body against its route |
+| `security-schemes.ts` | `SecuritySchemes` (interface) | Applies an operation's security requirement |
+| `access-schemes.ts` | `AccessSchemes` | The document's schemes `accessCookie` and `accessToken`: both an Access token, checked by `AccessGate`; throws for an unknown scheme |
+| `api-document.ts` | `ApiDocument` (interface) | The parts of `openapi.json` read at run time (security requirements) |
+| `api-env.ts` | `ApiEnv` (interface) | The routers' Hono environment: the Worker's bindings |
+| `operation-context.ts` | `OperationContext` (type) | A handler's typed context for its generated route |
 | `app-settings.ts` | `AppSettings` | The fixed settings and limits |
-| `app-config.ts` | `AppConfig` (interface) | Fixed settings: hash length, CORS, schema hold, Access key refetch interval, reconnect delay, limits |
+| `app-config.ts` | `AppConfig` (interface) | Fixed settings: hash length, security schemes, schema hold, Access key refetch interval, reconnect delay, limits |
 | `service-limits.ts` | `ServiceLimits` (interface) | The limits `GET /limits` reports and the service applies |
 | `access-gate.ts` | `AccessGate` | Checks the Access token (signature, issuer, audience, expiry) and that it has an email: 401 / 403 otherwise |
 | `access-keys.ts` | `AccessKeys` | Access's public keys from the team's certs URL, kept per Worker copy; refetched for an unknown key id at most every 10 s |
-| `limits-handler.ts` | `LimitsHandler` | `GET /limits`; implements `ServiceApi` |
-| `create-channel-handler.ts` | `CreateChannelHandler` | `POST /channels`: checks name and schema, answers the channel id, then offers its schema reference for 25 s; implements `ChannelsApi` |
-| `messages-endpoints.ts` | `MessagesEndpoints` | Implements `MessagesApi`: publish and subscribe, each served by its handler |
-| `publish-handler.ts` | `PublishHandler` | `POST /publish`: ensures the schema (from another copy, else 428), validates `data`, sends the event through the hub |
-| `subscribe-handler.ts` | `SubscribeHandler` | `GET /subscribe`: starts a `Subscription` |
+| `limits-handler.ts` | `LimitsHandler` | `getLimits` |
+| `create-channel-handler.ts` | `CreateChannelHandler` | `createChannel`: loads the schema, answers the channel id, then offers its schema reference for 25 s |
+| `publish-handler.ts` | `PublishHandler` | `publish`: ensures the schema (from another copy, else 428), validates `data`, sends the event through the hub |
+| `subscribe-handler.ts` | `SubscribeHandler` | `subscribe`: starts a `Subscription` |
 | `subscription-factory.ts` | `SubscriptionFactory` | Creates a `Subscription` and its `SseStream` per subscriber |
 | `subscription.ts` | `Subscription` | Behind one SSE stream: joins the hub over a socket and writes each event; pings while idle; ends if the socket closes |
 | `hub.ts` | `Hub` (Durable Object, re-exported by `index.ts`) | A channel's hub: accepts subscribers' hibernatable WebSockets and sends each publish down all of them; asks the creator's callback, then the sockets, for the schema |
@@ -360,10 +403,9 @@ of the public API, so it isn't generated.
 | `schema-question.ts` | `SchemaQuestion` | One schema question sent to the hub's sockets: the first schema answered, or null when all answered without one or 2 s passed |
 | `sse-stream.ts` | `SseStream` | SSE response body: events, comments, retry hint |
 | `channel-id.ts` | `ChannelId` | A channel's name and schema hash; formats `<name>-<hash>` |
-| `channel-id-parser.ts` | `ChannelIdParser` | Creates and parses channel ids, checks names |
+| `channel-id-parser.ts` | `ChannelIdParser` | Creates channel ids and splits one into name and hash |
 | `schema-hasher.ts` | `SchemaHasher` | Canonical JSON and the SHA-256 schema hash |
 | `schema-registry.ts` | `SchemaRegistry` | This copy's schema cache: schemas and `@cfworker/json-schema` validators keyed by hash |
-| `json-body-reader.ts` | `JsonBodyReader` | Reads a JSON-object body within the size limit |
 | `env.ts` | `Env` (interface) | The Worker's `HUB` binding and Access settings |
 
 ### Dashboard (`public/`)
@@ -406,36 +448,33 @@ The API reference lives in `public/docs/`: `openapi.json` (the OpenAPI 3.0.3 doc
 copy of the pinned `swagger-ui-dist` (Apache 2.0, LICENSE and NOTICE included).
 `.gitattributes` keeps Git from changing its line endings.
 
-### Build tooling (`tools/`, `codegen/`)
+### Build tooling (`tools/`)
 
-`pnpm generate` (`tools/generate-api.ts`) runs Swagger Codegen's CLI
-(`io.swagger.codegen.v3:swagger-codegen-cli` 3.0.86) with its `typescript-angular`
-generator, which lays out the files, and our Handlebars templates in
-`codegen/templates/`, which decide what goes in them. It writes to
-`node_modules/.cache/swagger-codegen/out` and copies only the files above into
-`src/generated/`. `pnpm dev`, `build`, `test` and `deploy` run it first.
+`pnpm generate` (`tools/generate-api.ts`) removes the three generated files and runs
+hono-takibi with `hono-takibi.config.ts`, all from `node_modules`: TypeScript only, no
+Java, nothing downloaded. `pnpm dev`, `build`, `test` and `deploy` run it first.
+`pnpm typecheck` writes the Workers runtime types (`wrangler types`, git-ignored
+`worker-configuration.d.ts`) and runs `tsc` on `src/` (`tsconfig.json`), which emits
+nothing.
 
-| File (`tools/`) | Class / interface | Purpose |
+| File (`tools/`) | Class | Purpose |
 |---|---|---|
-| `generate-api.ts` | (none) | `pnpm generate`: the pinned versions and checksums, and the run |
-| `api-codegen.ts` | `ApiCodegen` | Runs Swagger Codegen into staging and copies the generated files we keep |
-| `codegen-jar.ts` | `CodegenJar` | The CLI jar from Maven Central, pinned by version and SHA-256, cached and re-checked |
-| `java-runtime.ts` | `JavaRuntime` | A Java 11+: `JAVA_HOME`, the PATH, or the pinned portable JRE |
-| `downloader.ts` | `Downloader` | Downloads a tool and keeps it only if it hashes to the pinned SHA-256 |
-| `codegen-settings.ts`, `portable-java.ts` | interfaces | Settings for the above |
+| `generate-api.ts` | (none) | `pnpm generate`: the paths, and the run |
+| `api-generator.ts` | `ApiGenerator` | Removes the files it owns, then runs hono-takibi |
 
-Tests live in `test/`: `unit/` (one test class per class in `src/`, the generated
-`ApiGateway` and the contracts the `Container` must meet, the dashboard's logic classes
-in `unit/dashboard/`, the API reference in `unit/docs/`, the build tooling in
-`unit/tools/`), `e2e/` (the channel lifecycle against a running Worker) and
-`support/` (`TestSuite`, `FakeApi`, `FakeHubClient`, `FakeHubNamespace`,
-`FakeSocket`, `FakeAccess`, `Fixtures`). `FakeAccess` plays Cloudflare Access: it holds
-a key pair, serves the public key and signs tokens. `Hub` itself runs only in workerd, so its logic lives in
-`SchemaHolders` and `SchemaQuestion`, which are unit tested; the E2E test exercises its
-sockets.
+Tests live in `test/`: `unit/` (one test class per class in `src/`, handlers behind
+their generated routes, the dashboard's logic classes in `unit/dashboard/`, the API
+reference in `unit/docs/`, the build tooling in `unit/tools/`), `e2e/` (the channel
+lifecycle against a running Worker) and `support/` (`TestSuite`, `Fixtures`,
+`FakeHubClient`, `FakeHubNamespace`, `FakeSocket`, `FakeAccess`, `FakeSecurity`, and
+`register-imports.ts`, which lets Node load the generated code's extensionless imports).
+`FakeAccess` plays Cloudflare Access: it holds a key pair, serves the public key and
+signs tokens. `Hub` itself runs only in workerd, so its logic lives in `SchemaHolders`
+and `SchemaQuestion`, which are unit tested; the E2E test exercises its sockets.
 
 Other files: `AGENTS.md` (rules for changing this repository), `CLAUDE.md` (points
-Claude to AGENTS.md), `wrangler.jsonc` (Worker config) and
+Claude to AGENTS.md), `wrangler.jsonc` (Worker config), `hono-takibi.config.ts`
+(the generator's config), `tsconfig.json` (the type check) and
 `.github/workflows/deploy.yml` (tests and deploys the Worker).
 
 ## Configuration
@@ -460,27 +499,27 @@ A push that changes only Markdown files runs nothing.
 build ──▶ unit-tests ──▶ e2e ──▶ deploy
 ```
 
-Every job installs Java 21 (Temurin, `actions/setup-java`) and generates the API layer
-(`pnpm generate`, which downloads the pinned Swagger Codegen jar, about 18 MB, from Maven
-Central and checks its SHA-256) before it bundles, tests or deploys.
+Every job generates the API layer (`pnpm generate`) before it bundles, tests or deploys.
 
-1. **build**: installs, generates and bundles the Worker (`pnpm build`, a wrangler dry
-   run) and finds the Cloudflare account (or uses the `CLOUDFLARE_ACCOUNT_ID` repository
+1. **build**: installs, generates, type-checks and bundles the Worker (`pnpm build`:
+   `tsc`, then a wrangler dry run) and finds the Cloudflare account (or uses the `CLOUDFLARE_ACCOUNT_ID` repository
    variable).
-2. **unit-tests**: `pnpm test`, every class in `src/` and the generated gateway tested
-   with fakes; no network once generated.
+2. **unit-tests**: `pnpm test`, every class in `src/` and the generated app tested
+   with fakes; no network.
 3. **e2e**: generates, starts the Worker with `wrangler dev`, with its local Durable Objects, then
    runs `pnpm test:e2e`. The test plays Cloudflare Access itself (`FakeAccess` serves
    its key on `127.0.0.1:8788`; `.dev.vars` points the Worker there), checks that a
    request without a token gets 401 and one without an email 403, then, signed in, it
-   creates a channel `e2e-<run id>`, checks that bad data is refused and that a publish with no subscriber reaches nobody, then opens two
+   creates a channel `e2e-<run id>`, checks that a request breaking the document is
+   refused (400, 415), that bad data is refused and that a publish with no subscriber reaches nobody, then opens two
    subscribers and checks that one publish reaches both. It uses no Cloudflare account
    and costs nothing. Any error the Worker logs fails the job.
 4. **deploy**: first sets up Cloudflare Access: it creates the Zero Trust list
    "messagebus allow list" (empty) and the reusable policy of the same name allowing its
    emails, if they don't exist, and never changes them after that; it then creates or
    updates the self-hosted Access application "messagebus" on `messagebus.gunesis.net`
-   with that policy and reads its AUD tag. The master token therefore also needs the account
+   with that policy (Access answers `OPTIONS` itself: there is no preflight bypass, since
+   the Worker has no CORS) and reads its AUD tag. The master token therefore also needs the account
    permission **Zero Trust: Edit** (API name "Zero Trust Write"), which covers the
    Access organization, applications, policies and lists. A new list
    is empty, so nobody gets in until emails are added to it.
@@ -505,11 +544,6 @@ pnpm install
 pnpm dev
 ```
 
-Generating the API layer needs **Java 11 or newer**. `pnpm generate` uses `JAVA_HOME`,
-then `java` on the PATH. On Windows x64 without one, it downloads a pinned portable
-Temurin 21 JRE (about 49 MB, SHA-256 checked) into `node_modules/.cache/temurin-21/`
-once and uses that; nothing is installed system-wide. Elsewhere, install Java 11+.
-
 `wrangler dev` runs the hubs as local Durable Objects. There is no Access locally, so
 the Worker needs a `.dev.vars` (git-ignored) pointing it at a stand-in:
 
@@ -524,11 +558,11 @@ but their API calls get 401 locally: a browser can't add the token header. Try t
 
 | Command | What it does |
 |---|---|
-| `pnpm generate` | Generates `src/generated/` from `public/docs/openapi.json` with Swagger Codegen |
-| `pnpm build` | Generates, then bundles the Worker without deploying (wrangler dry run) into `dist/` |
-| `pnpm test` | Generates, then runs the unit tests (`test/unit/`); no network once the tools are cached |
+| `pnpm generate` | Generates the API layer in `src/api/` from `public/docs/openapi.json` with hono-takibi |
+| `pnpm typecheck` | Type-checks `src/` with `tsc` against the Workers runtime types; emits nothing |
+| `pnpm build` | Generates, type-checks, then bundles the Worker without deploying (wrangler dry run) into `dist/` |
+| `pnpm test` | Generates, then runs the unit tests (`test/unit/`); no network |
 | `pnpm test:e2e` | E2E tests (`test/e2e/`) against a running Worker; needs `E2E_BASE_URL` |
 
-The `.ts` files are not compiled with TypeScript: wrangler bundles them, and Node 26
-strips types natively, which is also how the tests run. Generation writes TypeScript;
-it compiles nothing.
+The `.ts` files are type-checked, never compiled: wrangler bundles them, and Node 26
+strips types natively, which is also how the tests run.

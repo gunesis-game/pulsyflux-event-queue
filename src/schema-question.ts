@@ -7,7 +7,7 @@ export class SchemaQuestion {
   readonly #answer: Promise<unknown>;
   #resolve: (schema: unknown) => void = () => {};
   #waiting: number;
-  #timer: ReturnType<typeof setTimeout> | undefined;
+  #timer: ReturnType<typeof setTimeout> | null = null;
 
   /** @param waiting how many sockets were asked */
   constructor(waiting: number, timeoutMs: number) {

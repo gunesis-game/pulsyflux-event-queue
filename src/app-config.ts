@@ -5,7 +5,8 @@ import type { ServiceLimits } from "./service-limits.ts";
 export interface AppConfig {
   /** Hex characters kept from a schema's SHA-256. */
   readonly schemaHashLength: number;
-  readonly cors: Record<string, string>;
+  /** The spec's security schemes the Worker checks (all of them are a Cloudflare Access token). */
+  readonly securitySchemes: readonly string[];
   /**
    * How long the Worker copy that created a channel keeps its schema reference with
    * the channel's hub after answering, so a publish that follows on another copy

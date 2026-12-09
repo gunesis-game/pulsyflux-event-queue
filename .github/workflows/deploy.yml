@@ -30,14 +30,9 @@ jobs:
         with:
           node-version: 26.13.1
           cache: pnpm
-      # Swagger Codegen (pnpm generate) runs on Java 11+.
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "21"
       - run: pnpm install --frozen-lockfile
 
-      - name: Bundle the Worker (wrangler dry run)
+      - name: Generate the API layer, type-check it and bundle the Worker (wrangler dry run)
         run: pnpm build
 
       - name: Resolve Cloudflare account
@@ -71,11 +66,6 @@ jobs:
         with:
           node-version: 26.13.1
           cache: pnpm
-      # Swagger Codegen (pnpm generate) runs on Java 11+.
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "21"
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
 
@@ -95,11 +85,6 @@ jobs:
         with:
           node-version: 26.13.1
           cache: pnpm
-      # Swagger Codegen (pnpm generate) runs on Java 11+.
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "21"
       - run: pnpm install --frozen-lockfile
 
       - name: Generate the API layer from the OpenAPI document
@@ -148,11 +133,6 @@ jobs:
         with:
           node-version: 26.13.1
           cache: pnpm
-      # Swagger Codegen (pnpm generate) runs on Java 11+.
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "21"
       - run: pnpm install --frozen-lockfile
 
       # Zero Trust in front of the API: an Access application on messagebus.gunesis.net
@@ -195,7 +175,7 @@ jobs:
 
           APP=$(jq -nc --arg d "$DOMAIN" --arg p "$POLICY_ID" '{
             name: "messagebus", type: "self_hosted", domain: $d, session_duration: "24h",
-            options_preflight_bypass: true, policies: [{id: $p, precedence: 1}]
+            options_preflight_bypass: false, policies: [{id: $p, precedence: 1}]
           }')
           APP_ID=$(cf GET /access/apps | jq -r --arg d "$DOMAIN" '[(. // [])[] | select(.domain == $d)][0].id // empty')
           if [ -z "$APP_ID" ]; then

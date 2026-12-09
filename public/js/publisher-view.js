@@ -213,7 +213,7 @@ export class PublisherView extends EventTarget {
   #show(res) {
     const d = this.#dom;
     const kind = res.status === 200 ? "good" : res.status === 0 ? "critical" : res.status >= 500 ? "critical" : "warning";
-    const words = { 200: "Sent", 409: "Schema mismatch", 413: "Too large", 422: "Refused", 428: "Schema required", 500: "Service error" };
+    const words = { 200: "Sent", 400: "Bad request", 409: "Schema mismatch", 413: "Too large", 422: "Refused", 428: "Schema required", 500: "Service error" };
     d.fill(this.#ui.result,
       d.el("div", { class: "row wrap" },
         d.el("span", { class: `status status-${kind}` }, res.status ? `${res.status} ${words[res.status] ?? ""}` : "Not sent"),

@@ -159,5 +159,10 @@ vite.config.ts.timestamp-*
 dist/
 .dev.vars
 .claude
-# Generated at build time from public/docs/openapi.json (pnpm generate)
-src/generated/
+# Generated at build time from public/docs/openapi.json (pnpm generate); the handler
+# files in src/api/handlers/ are ours and committed
+src/api/routes.ts
+src/api/index.ts
+src/api/handlers/index.ts
+# Worker runtime types for the type check (pnpm typecheck)
+worker-configuration.d.ts

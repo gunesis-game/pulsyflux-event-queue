@@ -82,7 +82,9 @@ The service must cost nothing. These rules outrank convenience, speed and featur
 - **The Worker verifies the Access token on every API request** (`AccessGate`): RS256
   signature against Access's public keys, issuer, audience, expiry, and an email
   address in it (401 / 403 otherwise). It fails closed: without `ACCESS_TEAM_DOMAIN`
-  and `ACCESS_AUD` it refuses everything. Only CORS preflights pass without a token.
+  and `ACCESS_AUD` it refuses everything. The requirement is the spec's `security`
+  (see "API generation rules"); there is no CORS and no `OPTIONS`, which the spec
+  doesn't document.
 - **The Worker calls no API and has no secrets.** Its only binding is `HUB`; its only
   vars are the two non-secret Access settings, set by the deploy workflow. Its only
   outside fetch is Access's public keys (`AccessKeys`), once per Worker copy and at
@@ -106,11 +108,14 @@ The service must cost nothing. These rules outrank convenience, speed and featur
 - **ES6 classes with methods.** All logic lives in class methods; there are no free
   functions, exported or not.
 - **One class per file.** A file exports exactly one class or one interface, nothing
-  else. The one exception is `src/index.ts`, which must also re-export the `Hub`
-  Durable Object class for the runtime. Files live in `src/` and are named after their class in kebab-case
-  (`ChannelIdParser` → `src/channel-id-parser.ts`). Generated code
-  (`src/generated/`) follows these rules too, except that a model file may export a
-  type alias and keeps the generator's camelCase name (`model/publishRequest.ts`).
+  else. Files live in `src/` and are named after their class in kebab-case
+  (`ChannelIdParser` → `src/channel-id-parser.ts`). The exceptions:
+  - `src/index.ts` must also re-export the `Hub` Durable Object class for the runtime;
+  - `src/services.ts` exports the one `Container` instance;
+  - `src/operation-context.ts` exports a type (an operation's typed Hono context);
+  - the API layer in `src/api/` is in hono-takibi's shape, not ours: the generated
+    files as it writes them, and the handler files as described in "API generation
+    rules" (one exported const each).
 - **No `static`.** No static methods, fields or blocks. Constants and settings are
   constructor parameters or instance fields.
 - **Dependency injection through constructors.** A class receives its collaborators and
@@ -119,22 +124,26 @@ The service must cost nothing. These rules outrank convenience, speed and featur
   `ChannelId` from `ChannelIdParser`), factories whose job is creating per-request
   objects (`SubscriptionFactory`), platform APIs (`fetch`, `crypto`), the
   `Hub` Durable Object, which the runtime constructs (it creates its own
-  `SchemaHolders` and a `SchemaQuestion` per question), and the generated `ApiEntry`,
-  which creates the `Container` and the generated `ApiGateway`.
-- **One composition root.** `src/container.ts` (`Container`) builds the object graph and
-  is the API library's implementation of the generated `ApiImplementation`. Its
-  settings are `AppSettings` (`src/app-settings.ts`). The only module-level statement
-  besides imports is `const api = new ApiEntry<Env>()` in `src/index.ts`; the
-  generated `ApiEntry` creates the one `Container`, which holds the state that must
-  outlive a request (the schema cache, Access's keys). Per-request values (`Request`,
-  `ExecutionContext`, `Env`) are method parameters, not constructor arguments.
+  `SchemaHolders` and a `SchemaQuestion` per question), the routers `OperationRouter`
+  builds (Hono apps are per route), and `src/services.ts`, which creates the one
+  `Container`.
+- **One composition root.** `src/container.ts` (`Container`) builds the object graph
+  behind the generated API layer. Its settings are `AppSettings`
+  (`src/app-settings.ts`). The only module-level statement in `src/` outside the API
+  layer is `export const services = new Container()` in `src/services.ts`; that one
+  `Container` holds the state that must outlive a request (the schema cache, Access's
+  keys). Per-request values (`Request`, the Hono context, `ExecutionContext`, `Env`)
+  are method parameters, not constructor arguments.
 - **The Worker entry is a class:** `export default class … extends WorkerEntrypoint<Env>`.
 - **Private state uses `#fields`**, not the TypeScript `private` keyword.
-- **TypeScript without a compiler.** Don't add `typescript`, `tsconfig.json` or `tsc`
-  steps: wrangler bundles the `.ts` files and Node 26 strips types natively. Use only
-  erasable syntax: `import type` for types, explicit `.ts` import extensions, no `enum`,
-  no `namespace`, no constructor parameter properties. Nothing checks the types, so
-  `ContainerTest` checks the generated contracts at run time.
+- **TypeScript is type-checked, never compiled.** Wrangler bundles the `.ts` files
+  and Node 26 strips types natively; `tsc` (`pnpm typecheck`, part of `pnpm build`)
+  only checks `src/` against the Workers runtime types (`wrangler types`, git-ignored
+  `worker-configuration.d.ts`) and emits nothing. The check is what binds each
+  handler to its generated route's documented statuses and bodies: it must pass. Use
+  only erasable syntax (`erasableSyntaxOnly`): `import type` for types, explicit
+  `.ts` import extensions, no `enum`, no `namespace`, no constructor parameter
+  properties.
 
 ## Dashboard rules
 
@@ -171,52 +180,81 @@ The service must cost nothing. These rules outrank convenience, speed and featur
 
 ## API generation rules
 
-- **`public/docs/openapi.json` is the API's single definition.** It is OpenAPI 3.0.3,
-  the version Swagger Codegen fully supports (its 3.1 support is partial: types come
-  out as `any`). Swagger UI shows it at `/docs`. Endpoints, operations, parameters,
-  bodies, documented statuses and security come from it, not from hand-written code.
-- **The API layer is generated at build time with Swagger Codegen**, SmartBear's
-  official generator (`io.swagger.codegen.v3:swagger-codegen-cli`, pinned by version
-  and SHA-256 in `tools/generate-api.ts`). `pnpm generate` writes `src/generated/`;
-  `pnpm dev`, `build`, `test` and `deploy` run it first. `src/generated/` is
-  git-ignored: never commit or edit it. To change it, change the spec or the templates
-  in `codegen/templates/` (Handlebars, named after the `typescript-angular` templates
-  they replace) and run `pnpm generate`.
-- **Every Cloudflare entry point and hook reaches the API only through generated code.
-  Nothing may bypass the generated `ApiGateway`.**
-  - `src/index.ts` knows only generated code: it imports `ApiEntry` from
-    `src/generated/` (besides `cloudflare:workers`, the `Env` type and the `Hub`
-    re-export) and hands every request to it. It never imports the `Container`, a
-    handler or any other class of the API library.
-  - Only the generated `ApiEntry` creates the `Container`, and only the generated
-    `ApiGateway` calls it. No hand-written code routes requests, matches paths, reads
-    an operation's parameters, applies the spec's security or calls an operation.
-  - Each tag of the spec is a generated interface (`ChannelsApi`, `MessagesApi`,
-    `ServiceApi`) that a class of the API library implements; the `Container` returns
-    it for that tag. Handlers are created only by the `Container`.
-  - A new endpoint: add it to the spec with one tag, run `pnpm generate`, implement the
-    new method on the tag's class, and add the documented requests to
-    `OpenApiSpecTest`. Tags are single words: file names are made from them.
-  - `EntryPointTest` enforces this, and `ContainerTest` checks that the `Container`
-    and the tag classes have every method the generated interfaces name.
+API first: the OpenAPI document decides, code generated from it enforces it, and the
+API library only fills in what each operation does.
+
+- **`public/docs/openapi.json` is the API's single definition.** OpenAPI 3.0.3, shown
+  by Swagger UI at `/docs`. Operations, parameters, bodies and their schemas,
+  documented statuses and their bodies, and security come from it, and so do the
+  validation messages (`x-pattern-message` and the other `x-…-message` extensions).
+  Change the API by changing the document first, in the same change as the code.
+- **The API layer is generated at build time by hono-takibi** (pinned in
+  `package.json`; config `hono-takibi.config.ts`), TypeScript only, for
+  `@hono/zod-openapi` on Hono. `pnpm generate` (`tools/generate-api.ts`) writes
+  `src/api/routes.ts` (a Zod schema per component and a route per operation with
+  its request schemas and every documented response), `src/api/index.ts` (the app,
+  which mounts one router per handler file) and `src/api/handlers/index.ts`. These
+  three are git-ignored and rewritten every time: never commit or edit them.
+  `pnpm dev`, `build`, `test` and `deploy` generate first.
+- **The handler files (`src/api/handlers/*.ts`) are ours, in hono-takibi's shape.**
+  hono-takibi writes a stub for a new operation and keeps an existing one (it only
+  reformats it). Each serves exactly one generated route on the router the
+  `Container` builds for it, and hands the request to the operation's handler class:
+
+  ```ts
+  const app: OpenAPIHono<ApiEnv> = services.router(postPublishRoute)
+
+  export const publishHandler = app.openapi(postPublishRoute, (c) =>
+    services.publish(c.env).handle(c),
+  )
+  ```
+
+  Keep that shape (`const app = …` then `app.openapi(route, …)`): hono-takibi
+  rewrites a handler it doesn't recognise as a stub. Nothing else goes in these files.
+- **Every Cloudflare entry point and hook reaches the API only through the generated
+  layer. Nothing may bypass it.**
+  - `src/index.ts` knows only the generated app: it imports `src/api/index.ts`
+    (besides `cloudflare:workers`, the `Env` type and the `Hub` re-export) and hands
+    every request to it. It never imports the `Container` or any class of the API library.
+  - Only the handler files reach the `Container` (`src/services.ts`), and only the
+    `Container` creates handler classes. No hand-written code routes requests, matches
+    paths, reads parameters or bodies, or applies security outside
+    `OperationRouter`, which reads all of it from the route and the document.
+  - `EntryPointTest` enforces this.
+- **What enforces the spec, and where:**
+  - **Requests:** `@hono/zod-openapi` validates the body, query and other parameters
+    against the generated route before the handler runs: a mismatch is `400`, a
+    malformed JSON body `400`, a body not sent as `application/json` `415`.
+    Handlers read input only through `c.req.valid(...)` and never re-check what the
+    spec says.
+  - **Responses:** handlers answer only with `c.json(body, status)` on their route's
+    typed context (`OperationContext<typeof route>`), so `tsc` refuses a status or
+    body the route doesn't document. At run time `ResponseContract` checks every
+    answer's status, media type and JSON body against the route; a mismatch is logged
+    and becomes a `500`. Event streams are checked by status and media type only.
+  - **Security:** `OperationRouter` applies the operation's security requirement from
+    the document (its own `security`, or the document's) before anything reads the
+    request; `AccessSchemes` checks the schemes it knows (`accessCookie`,
+    `accessToken`: both an Access token) and throws for any other, so an operation is
+    never served with an unchecked scheme. Keep `security` at document level unless an
+    operation differs: hono-takibi copies an operation's own `security` into its route,
+    and a list of alternatives there stops TypeScript inferring the route's types.
+  - **Limits:** a body over `max_body_bytes` is `413` before it is read.
+- **A new endpoint:** add it to the spec (operation, schemas, every response it can
+  give), run `pnpm generate`, fill in the stub hono-takibi writes in
+  `src/api/handlers/` in the shape above, add the handler class and its `Container`
+  method, and add the documented requests to `OpenApiSpecTest`.
 - **The `Hub` Durable Object is not part of the public API.** Its hooks (`fetch` for
   the WebSocket upgrade, `webSocketMessage`, `webSocketClose`, and its RPC methods)
   are the internal link between Worker copies, which OpenAPI can't describe, so they
-  stay hand-written. Nothing outside the generated layer may expose them as HTTP.
-- **The generated `ApiGateway` lets through only documented answers.** A status an
-  operation's spec doesn't list is logged and becomes a 500, so the spec and the code
-  can't silently drift. It describes the API as it is; never change the API to suit
-  the document, and change both in the same change.
+  stay hand-written. Nothing in the API layer may expose them as HTTP.
 - **`OpenApiSpecTest` (`test/unit/docs/`) must cover the spec.** It sends requests
-  through the generated `ApiGateway` into the real `Container`, `AccessGate` and
-  handlers, and checks each answer against the document. When you add a status or an
-  endpoint, add a request that produces it.
-- **Generation needs Java 11+.** `tools/` finds it in `JAVA_HOME`, then on the PATH,
-  then uses a pinned portable Temurin 21 JRE (Windows x64 only, checksum-checked) in
-  `node_modules/.cache/`; CI installs Temurin 21 with `actions/setup-java`. Both
-  downloads are checked against pinned SHA-256 values; never relax that. The tooling
-  in `tools/` follows the same class rules as `src/`; `tools/generate-api.ts` is its
-  entry and its only module-level statement.
+  through the generated app into the real `Container`, `AccessGate` and handlers, and
+  checks each answer against the document. When you add a status or an endpoint, add
+  a request that produces it.
+- **No Java, no downloads.** Generation is TypeScript only and runs from
+  `node_modules`. The tooling in `tools/` follows the same class rules as `src/`;
+  `tools/generate-api.ts` is its entry and its only module-level statement.
 
 ## Testing rules
 
@@ -231,8 +269,10 @@ The service must cost nothing. These rules outrank convenience, speed and featur
   dashboard's logic classes (schema builder, samples, hasher, API client, SSE reader,
   channel store, request meter) are tested in `test/unit/dashboard/`; its views are checked by hand.
   The API reference is tested in `test/unit/docs/`, the build tooling in
-  `test/unit/tools/`. The generated `ApiGateway` is tested in `ApiGatewayTest` with a
-  `FakeApi`; tests import `src/generated/`, which `pnpm test` generates first.
+  `test/unit/tools/`. Handlers are tested behind their generated route on a real
+  `OperationRouter` (`Fixtures.serve`). Tests import `src/api/`, which `pnpm test`
+  generates first; `test/support/register-imports.ts` lets Node load its
+  extensionless imports.
 - **E2E integration tests** (`test/e2e/`, `pnpm test:e2e`) run against a Worker started
   with `wrangler dev`, whose hubs are local Durable Objects: no Cloudflare account,
   token or quota is touched. They use channels named `e2e-<run id>`. `FakeAccess` plays
@@ -250,24 +290,23 @@ The service must cost nothing. These rules outrank convenience, speed and featur
 ## Tooling and checks
 
 - Node 26.13.1 and pnpm 12.24.0 (pinned in `package.json`). Install with `pnpm install`.
-  Java 11+ for `pnpm generate` (see "API generation rules").
 - One GitHub workflow, `.github/workflows/deploy.yml`, runs on push to `main` as four
-  jobs, each needing the previous: **build** (generate, bundle, resolve account) →
-  **unit-tests** → **e2e** → **deploy**. Each job installs Java and generates the API
-  layer before using it. Nothing deploys unless every test passed. A push that changes
+  jobs, each needing the previous: **build** (generate, type-check, bundle, resolve
+  account) → **unit-tests** → **e2e** → **deploy**. Each job generates the API layer
+  before using it. Nothing deploys unless every test passed. A push that changes
   only Markdown (`**/*.md`) doesn't run it: docs don't change the Worker, and a run
   redeploys it. Keep it that way.
 - Before finishing a change:
-  - `pnpm build` (wrangler dry run) must bundle cleanly.
+  - `pnpm build` (generate, `tsc`, wrangler dry run) must type-check and bundle cleanly.
   - `pnpm test` must pass.
   - Run `pnpm dev` (wrangler dev, everything local, with the `.dev.vars` from README.md,
     "Local development") and exercise the endpoints you touched; `pnpm test:e2e` with `E2E_BASE_URL=http://127.0.0.1:8787` must pass.
   - If you touched `public/`, open `/` in that `wrangler dev` and use what you changed.
     Its API calls get 401 locally (no Access), so check API-dependent views on
     `messagebus.gunesis.net` after the deploy.
-  - Check the rules above: `grep -n static src/*.ts src/generated/*.ts tools/*.ts public/js/*.js`
-    finds nothing, and every file in `src/`, `src/generated/`, `tools/` and
-    `public/js/` (but `main.js`, `docs-main.js` and `tools/generate-api.ts`) exports
-    exactly one class, interface or (generated models only) type.
+  - Check the rules above: `grep -n static src/*.ts tools/*.ts public/js/*.js` finds
+    nothing, and every file in `src/`, `tools/` and `public/js/` (but `main.js`,
+    `docs-main.js`, `tools/generate-api.ts` and the exceptions under "One class per
+    file") exports exactly one class or interface.
 - Keep README.md in step with behaviour, limits and the code table, and
   `public/docs/openapi.json` in step with the API.

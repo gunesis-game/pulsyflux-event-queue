@@ -8,11 +8,7 @@ export class AppSettings implements AppConfig {
   readonly schemaHoldMs = 25_000; // under waitUntil's 30 s limit
   readonly reconnectMs = 1_000;
   readonly accessKeysRefetchMs = 10_000;
-  readonly cors = {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
-  };
+  readonly securitySchemes = ["accessCookie", "accessToken"];
   readonly limits: ServiceLimits & { readonly schema_draft: SchemaDraft } = {
     hub_requests_per_day: 100_000, // Durable Object requests on Workers Free
     max_body_bytes: 120_000,

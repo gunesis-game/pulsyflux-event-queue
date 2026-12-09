@@ -1,12 +1,15 @@
+import type { postPublishRoute } from "./api/routes.ts";
 import type { ChannelId } from "./channel-id.ts";
 import type { ChannelIdParser } from "./channel-id-parser.ts";
-import type { PublishRequest } from "./generated/model/publishRequest.ts";
 import type { HubClient } from "./hub-client.ts";
+import type { OperationContext } from "./operation-context.ts";
 import type { SchemaHasher } from "./schema-hasher.ts";
 import type { SchemaRegistry } from "./schema-registry.ts";
 
+type PublishContext = OperationContext<typeof postPublishRoute>;
+
 /**
- * POST /publish  { "channel_id": "...", "data": ... }  →  200 { "id", "delivered" }
+ * The spec's `publish` (POST /publish): `{ channel_id, data, schema? }` → 200 `{ id, delivered }`.
  *
  * Validates `data` against the channel's schema and sends it through the channel's
  * hub to every subscriber connected now; `delivered` says how many. Nothing is kept:
@@ -17,8 +20,8 @@ import type { SchemaRegistry } from "./schema-registry.ts";
  * does it reply 428: send the request again with "schema" added. Either way the
  * schema must hash to the value in channel_id.
  *
- * Serves the generated MessagesApi's `publish` (through MessagesEndpoints); it gets the
- * body the generated ApiGateway has read, not yet checked.
+ * The body's shape is the spec's, checked before this runs. `channel_id` matches the
+ * spec's pattern, which OpenApiSpecTest keeps equal to what ChannelIdParser parses.
  */
 export class PublishHandler {
   readonly #registry: SchemaRegistry;
@@ -33,18 +36,16 @@ export class PublishHandler {
     this.#hub = hub;
   }
 
-  async publish(body: PublishRequest): Promise<Response> {
+  async handle(c: PublishContext) {
+    const body = c.req.valid("json");
     const channelId = this.#parser.parse(body.channel_id);
-    if (!channelId) return Response.json({ error: "invalid channel_id" }, { status: 422 });
-    if (!("data" in body)) return Response.json({ error: "data is required" }, { status: 422 });
+    if (!channelId) return c.json({ error: "channel_id: must be `<name>-<32 hex characters>`" }, 400);
 
-    const schemaProblem = await this.#ensureSchema(channelId, body.schema);
-    if (schemaProblem) return schemaProblem;
+    const refused = await this.#ensureSchema(c, channelId, body.schema);
+    if (refused) return refused;
 
     const errors = this.#registry.validate(channelId.schemaHash, body.data);
-    if (errors.length > 0) {
-      return Response.json({ error: "data does not match schema", details: errors }, { status: 422 });
-    }
+    if (errors.length > 0) return c.json({ error: "data does not match schema" as const, details: errors }, 422);
 
     const event = {
       id: crypto.randomUUID(),
@@ -53,11 +54,11 @@ export class PublishHandler {
       data: body.data,
     };
     const delivered = await this.#hub.publish(event.channel_id, event.id, JSON.stringify(event));
-    return Response.json({ id: event.id, delivered });
+    return c.json({ id: event.id, delivered }, 200);
   }
 
-  /** Makes sure the channel's schema is in memory; returns the error response if it can't be. */
-  async #ensureSchema(channelId: ChannelId, schema: unknown): Promise<Response | null> {
+  /** Makes sure the channel's schema is in memory; returns the answer that refuses the publish if it can't be. */
+  async #ensureSchema(c: PublishContext, channelId: ChannelId, schema: Record<string, unknown> | undefined) {
     if (this.#registry.has(channelId.schemaHash)) return null;
     if (schema === undefined) {
       const fetched = await this.#hub.fetchSchema(channelId.toString()).catch((err) => {
@@ -65,15 +66,15 @@ export class PublishHandler {
         return false;
       });
       if (fetched) return null;
-      return Response.json(
-        { error: "schema required", detail: "resend this request with the channel's schema included" },
-        { status: 428 },
+      return c.json(
+        { error: "schema required" as const, detail: "resend this request with the channel's schema included" },
+        428,
       );
     }
     if ((await this.#hasher.hash(schema)) !== channelId.schemaHash) {
-      return Response.json({ error: "schema does not match channel_id" }, { status: 409 });
+      return c.json({ error: "schema does not match channel_id" }, 409);
     }
     const problem = this.#registry.register(channelId.schemaHash, schema);
-    return problem ? Response.json({ error: problem }, { status: 422 }) : null;
+    return problem ? c.json({ error: problem }, 422) : null;
   }
 }

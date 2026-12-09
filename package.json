@@ -1,6 +1,6 @@
 {
   "name": "pulsyflux-event-queue",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.24.0",
@@ -10,18 +10,24 @@
   },
   "scripts": {
     "generate": "node tools/generate-api.ts",
+    "typecheck": "wrangler types --include-env=false && tsc",
     "dev": "pnpm generate && wrangler dev",
-    "build": "pnpm generate && wrangler deploy --dry-run --outdir dist",
-    "test": "pnpm generate && node --test \"test/unit/**/*.test.ts\"",
+    "build": "pnpm generate && pnpm typecheck && wrangler deploy --dry-run --outdir dist",
+    "test": "pnpm generate && node --import ./test/support/register-imports.ts --test \"test/unit/**/*.test.ts\"",
     "test:e2e": "node --test --test-concurrency=1 \"test/e2e/**/*.test.ts\"",
     "deploy": "pnpm generate && wrangler deploy",
     "audit": "pnpm audit --audit-level high"
   },
   "devDependencies": {
+    "hono-takibi": "0.35.26",
     "swagger-ui-dist": "5.36.0",
+    "typescript": "7.0.2",
     "wrangler": "4.163.0"
   },
   "dependencies": {
-    "@cfworker/json-schema": "4.1.8"
+    "@cfworker/json-schema": "4.1.8",
+    "@hono/zod-openapi": "1.6.4",
+    "hono": "4.13.24",
+    "zod": "4.6.7"
   }
 }

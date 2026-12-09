@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { getLimitsRoute } from "../../src/api/routes.ts";
 import { LimitsHandler } from "../../src/limits-handler.ts";
 import type { ServiceLimits } from "../../src/service-limits.ts";
+import { Fixtures } from "../support/fixtures.ts";
 import { TestSuite } from "../support/test-suite.ts";
 
+/** LimitsHandler behind its generated route (`getLimits`). */
 class LimitsHandlerTest extends TestSuite {
   async reportsTheLimits(): Promise<void> {
     const limits: ServiceLimits = {
@@ -12,7 +15,9 @@ class LimitsHandlerTest extends TestSuite {
       schema_draft: "2020-12",
       heartbeat_interval_ms: 30_000,
     };
-    const res = new LimitsHandler(limits).getLimits();
+    const f = new Fixtures();
+    const handler = new LimitsHandler(limits);
+    const res = await f.request(f.serve(getLimitsRoute, (c) => handler.handle(c)), "GET", "/limits");
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { limits });
   }
