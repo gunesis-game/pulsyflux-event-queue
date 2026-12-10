@@ -128,8 +128,10 @@ The whole hostname, API and dashboard, sits behind a Cloudflare Access (Zero Tru
 application. Access decides who gets in; **that is decided in Cloudflare**, not in
 this code: the reusable Access policy **"messagebus allow list"** (Zero Trust › Access ›
 Policies) allows anyone who signs in with the account's Google identity provider
-(Login Method = Google), so any Google account can use the service. To narrow it, add
-a Require or Exclude rule to that policy there; no deploy is needed.
+(Login Method = Google). On its own that lets in any Google account; the allow list is a
+Require rule with the permitted emails on that policy, set by the operator (see
+[Operator manual: sign-in in Cloudflare](#operator-manual-sign-in-in-cloudflare)). No
+deploy is needed to change it.
 
 Every API request must then carry Access's token, `Cf-Access-Jwt-Assertion`, which
 Access adds itself to the requests it lets through. The Worker checks it again: the
@@ -559,6 +561,45 @@ GitHub Actions secrets:
 
 Add the `CLOUDFLARE_ACCOUNT_ID` repository variable only if the master token can see more
 than one account.
+
+### Operator manual: sign-in in Cloudflare
+
+The deploy workflow stops at creating the "messagebus allow list" policy once (Login
+Method = Google) and keeping the two Access applications. These steps are left to the
+operator, in the Cloudflare dashboard (Zero Trust); none of them needs a deploy.
+
+**1. Add the Google identity provider (once, before the first deploy).** The deploy
+fails without one.
+
+1. In Google Cloud Console, create an OAuth client of type **Web application** and add
+   the redirect URI `https://<team>.cloudflareaccess.com/cdn-cgi/access/callback`
+   (`<team>` is the Zero Trust team name; Zero Trust › Settings › Custom Pages shows the
+   team domain).
+2. In Zero Trust › Settings › Authentication › Login methods, choose **Add new** ›
+   **Google**, paste the client ID and secret, turn on **PKCE**, save, then **Test**.
+
+**2. Choose who may sign in: the allow list.** The policy the workflow creates lets in
+**any Google account**. Google's OAuth "Testing" mode and its test-user list do **not**
+narrow that: Google exempts apps that ask only for `openid`, `email` and `profile`, which
+is all Access asks for, so any Google account still signs in
+([Google: Manage App Audience](https://support.google.com/cloud/answer/15549945)).
+The allow list therefore lives in the Access policy:
+
+1. Zero Trust › Access › Policies › **messagebus allow list** › Edit.
+2. Keep the **Include** rule *Login Methods: Google*.
+3. Add a **Require** rule *Emails* with each address that may sign in (or *Emails
+   ending in* for a whole domain), and save. Require rules must all match, so only
+   those addresses get in, and only through Google.
+
+To add or remove someone later, edit that Require rule the same way.
+
+**3. Remove someone who is already signed in.** Taking an address out of the policy
+stops new sign-ins only; an existing Access session lasts until it expires (24 h). To
+end it now: Zero Trust › My Team › Users › the user › **Revoke session**, or, for
+everyone, Access › Applications › messagebus › **Revoke existing tokens**.
+
+**4. Check who signed in.** Zero Trust › Logs › Access lists each sign-in with its
+email, login method and whether it was allowed.
 
 ## Local development
 
