@@ -75,12 +75,13 @@ The service must cost nothing. These rules outrank convenience, speed and featur
   creating the channel again. See README.md, "How it works".
 - **Validate at runtime with `@cfworker/json-schema`.** Ajv cannot run in Workers: it
   compiles schemas with `new Function()`, which Workers forbid.
-- **Cloudflare Access guards the hostname; the allow list lives in Cloudflare.** The
-  deploy workflow keeps a self-hosted Access application on `messagebus.gunesis.net`
-  whose one reusable policy allows the emails in the Zero Trust list "messagebus allow
-  list". The workflow creates that list and policy only if missing and never edits
-  them: who may sign in is managed in Cloudflare. Never add an allow list, email check
-  against a list, or user store to this code.
+- **Cloudflare Access guards the hostname; who may sign in is decided in Cloudflare.**
+  The deploy workflow keeps a self-hosted Access application on `messagebus.gunesis.net`
+  whose one reusable policy, "messagebus allow list", allows anyone who signs in with
+  the account's Google identity provider (Login Method = Google). The identity provider
+  is set up in Cloudflare; the workflow creates the policy only if missing and never
+  edits it: who may sign in is managed in Cloudflare. Never add an allow list, email
+  check against a list, or user store to this code.
 - **The API reference at `/docs` is public; everything else needs a sign-in.** The
   workflow keeps a second Access application on `messagebus.gunesis.net/docs`, more
   specific than the host's so it takes precedence there, whose one reusable policy

@@ -125,10 +125,11 @@ schema; and that the copy of Swagger UI matches the pinned package byte for byte
 ### Who may use it: Cloudflare Access
 
 The whole hostname, API and dashboard, sits behind a Cloudflare Access (Zero Trust)
-application. Access decides who gets in; **the allow list is in Cloudflare**, not in
-this code: the Zero Trust list **"messagebus allow list"** (Zero Trust › Reusable
-components › Lists) holds the email addresses that may sign in, with a one-time PIN or
-as a Cloudflare account member. Add or remove people there; no deploy is needed.
+application. Access decides who gets in; **that is decided in Cloudflare**, not in
+this code: the reusable Access policy **"messagebus allow list"** (Zero Trust › Access ›
+Policies) allows anyone who signs in with the account's Google identity provider
+(Login Method = Google), so any Google account can use the service. To narrow it, add
+a Require or Exclude rule to that policy there; no deploy is needed.
 
 Every API request must then carry Access's token, `Cf-Access-Jwt-Assertion`, which
 Access adds itself to the requests it lets through. The Worker checks it again: the
@@ -535,15 +536,16 @@ Every job generates the API layer (`pnpm generate`) before it bundles, tests or 
    refused (400, 415), that bad data is refused and that a publish with no subscriber reaches nobody, then opens two
    subscribers and checks that one publish reaches both. It uses no Cloudflare account
    and costs nothing. Any error the Worker logs fails the job.
-4. **deploy**: first sets up Cloudflare Access: it creates the Zero Trust list
-   "messagebus allow list" (empty) and the reusable policy of the same name allowing its
-   emails, if they don't exist, and never changes them after that; it then creates or
+4. **deploy**: first sets up Cloudflare Access: it creates the reusable policy
+   "messagebus allow list", allowing sign-in with the account's Google identity provider
+   (Login Method = Google), if it doesn't exist, and never changes it after that; it
+   fails if the account has no Google identity provider, which is set up in Cloudflare
+   (Zero Trust › Settings › Authentication). It then creates or
    updates the self-hosted Access application "messagebus" on `messagebus.gunesis.net`
    with that policy (Access answers `OPTIONS` itself: there is no preflight bypass, since
    the Worker has no CORS) and reads its AUD tag. The master token therefore also needs the account
    permission **Zero Trust: Edit** (API name "Zero Trust Write"), which covers the
-   Access organization, applications, policies and lists. A new list
-   is empty, so nobody gets in until emails are added to it.
+   Access organization, identity providers, applications and policies.
    Then it deploys the Worker with `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`. The deploy also applies `wrangler.jsonc`: it attaches
    the Custom Domain `messagebus.gunesis.net` (creating its DNS record and certificate in
    the `gunesis.net` zone) and turns off the `*.workers.dev` and preview URLs. The master

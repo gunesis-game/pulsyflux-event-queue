@@ -3,7 +3,7 @@ import type { AccessKeys } from "./access-keys.ts";
 /**
  * Lets a request through only if it carries a valid Cloudflare Access token for this
  * application with an email address in it. Access, in front of the Worker, decides
- * who may sign in: the allow list lives in Cloudflare, not here. The Worker checks
+ * who may sign in: that is decided in Cloudflare, not here. The Worker checks
  * only that the token is Access's (RS256 signature, issuer, audience, expiry) and
  * names a person. A service token has no email, so it is refused.
  */

@@ -137,9 +137,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       # Zero Trust in front of the API: an Access application on messagebus.gunesis.net
-      # whose one policy allows the emails in the Zero Trust list "messagebus allow list".
-      # The list and the policy are created once, empty, and never changed here: who may
-      # sign in is managed in Cloudflare (Zero Trust > Reusable components > Lists).
+      # whose one policy, "messagebus allow list", allows anyone who signs in with the
+      # account's Google identity provider (Login Method = Google). The identity provider
+      # is set up in Cloudflare, not here. The policy is created once and never changed
+      # here: who may sign in is managed in Cloudflare (Zero Trust > Access > Policies).
       # The API reference is public: a second application on messagebus.gunesis.net/docs,
       # more specific than the host's so it takes precedence there, whose one policy
       # bypasses Access for everyone. Everything under /docs is static assets.
@@ -165,17 +166,15 @@ jobs:
 
           TEAM="https://$(cf GET /access/organizations | jq -r '.auth_domain')"
 
-          LIST_ID=$(cf GET /gateway/lists | jq -r --arg n "$NAME" '[(. // [])[] | select(.name == $n and .type == "EMAIL")][0].id // empty')
-          if [ -z "$LIST_ID" ]; then
-            LIST_ID=$(cf POST /gateway/lists "$(jq -nc --arg n "$NAME" \
-              '{name: $n, type: "EMAIL", description: "Who may use messagebus.gunesis.net. Add emails here."}')" | jq -r '.id')
-            echo "::warning::Created the empty Zero Trust list \"$NAME\": add the emails that may use the API."
-          fi
-
           POLICY_ID=$(cf GET /access/policies | jq -r --arg n "$NAME" '[(. // [])[] | select(.name == $n)][0].id // empty')
           if [ -z "$POLICY_ID" ]; then
-            POLICY_ID=$(cf POST /access/policies "$(jq -nc --arg n "$NAME" --arg l "$LIST_ID" \
-              '{name: $n, decision: "allow", include: [{email_list: {id: $l}}]}')" | jq -r '.id')
+            IDP_ID=$(cf GET /access/identity_providers | jq -r '[(. // [])[] | select(.type == "google")][0].id // empty')
+            if [ -z "$IDP_ID" ]; then
+              echo "::error::No Google identity provider in Zero Trust: add one (Settings > Authentication) before deploying." >&2
+              exit 1
+            fi
+            POLICY_ID=$(cf POST /access/policies "$(jq -nc --arg n "$NAME" --arg i "$IDP_ID" \
+              '{name: $n, decision: "allow", include: [{login_method: {id: $i}}]}')" | jq -r '.id')
           fi
 
           DOCS_NAME="messagebus public docs"
