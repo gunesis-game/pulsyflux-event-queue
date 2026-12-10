@@ -128,8 +128,9 @@ The whole hostname, API and dashboard, sits behind a Cloudflare Access (Zero Tru
 application. Access decides who gets in; **that is decided in Cloudflare**, not in
 this code: the reusable Access policy **"messagebus allow list"** (Zero Trust › Access ›
 Policies) allows anyone who signs in with the account's Google identity provider
-(Login Method = Google). On its own that lets in any Google account; the allow list is a
-Require rule with the permitted emails on that policy, set by the operator (see
+(Login Method = Google). As the workflow creates it, that lets in any Google account; the
+operator turns it into the allow list: the permitted emails as Include rules and Google
+as a Require rule (see
 [Operator manual: sign-in in Cloudflare](#operator-manual-sign-in-in-cloudflare)). No
 deploy is needed to change it.
 
@@ -586,12 +587,17 @@ is all Access asks for, so any Google account still signs in
 The allow list therefore lives in the Access policy:
 
 1. Zero Trust › Access › Policies › **messagebus allow list** › Edit.
-2. Keep the **Include** rule *Login Methods: Google*.
-3. Add a **Require** rule *Emails* with each address that may sign in (or *Emails
-   ending in* for a whole domain), and save. Require rules must all match, so only
-   those addresses get in, and only through Google.
+2. Move *Login Methods: Google* from **Include** to **Require**.
+3. Put each address that may sign in in **Include** as *Emails* (or *Emails ending
+   in* for a whole domain), and save.
 
-To add or remove someone later, edit that Require rule the same way.
+Include rules are OR: matching any one is enough. Require rules are AND: every one must
+match. So the addresses go in Include and Google in Require: one of those addresses,
+signed in through Google. Never list several emails under Require (nobody can match
+them all) or leave *Login Methods: Google* in Include (it lets in any Google account).
+Changing the policy doesn't affect sessions already open: see step 3.
+
+To add or remove someone later, edit the Include emails the same way.
 
 **3. Remove someone who is already signed in.** Taking an address out of the policy
 stops new sign-ins only; an existing Access session lasts until it expires (24 h). To
