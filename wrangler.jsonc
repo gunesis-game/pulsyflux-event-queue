@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "pulsyflux-event-queue",
+  "name": "pulsyflux-messagebus",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-23",
   "observability": { "enabled": true },

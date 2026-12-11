@@ -1,4 +1,4 @@
-# pulsyflux-event-queue
+# pulsyflux-messagebus
 
 A small publish/subscribe service on Cloudflare Workers. Clients create **channels** at
 runtime: a channel is a name bound to one JSON Schema. Publishers send data that is
